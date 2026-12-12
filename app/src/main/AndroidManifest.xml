@@ -203,6 +203,14 @@
             android:taskAffinity=""
             android:theme="@style/Theme.Omalauncher.Dialog" />
 
+        <activity
+            android:name=".HostBridgeConfirmActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Omalauncher.Dialog" />
+
         <receiver
             android:name=".AgentStatusReceiver"
             android:exported="false" />

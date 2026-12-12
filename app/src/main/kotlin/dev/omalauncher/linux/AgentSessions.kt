@@ -22,11 +22,6 @@ sealed interface AgentMessage {
         val payload: String,
     ) : AgentMessage
 
-    data class Answer(
-        val request: String,
-        val allow: Boolean,
-    ) : AgentMessage
-
     companion object {
         val ID = Regex("[0-9A-Za-z_-]{1,64}")
 
@@ -38,14 +33,6 @@ sealed interface AgentMessage {
                     val agent = lines[1].trim().takeIf { ID.matches(it) } ?: return null
                     val pids = lines[2].trim().split(' ').mapNotNull { it.toIntOrNull() }.filter { it > 0 }
                     Report(agent, pids, lines[3].trim() == "wait", lines[4])
-                }
-                "answer" -> {
-                    val request = lines.getOrNull(1)?.trim()?.takeIf { ID.matches(it) } ?: return null
-                    when (lines.getOrNull(2)?.trim()) {
-                        "allow" -> Answer(request, true)
-                        "deny" -> Answer(request, false)
-                        else -> null
-                    }
                 }
                 else -> null
             }

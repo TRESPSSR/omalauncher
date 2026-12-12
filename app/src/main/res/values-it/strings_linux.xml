@@ -238,4 +238,12 @@
     <string name="link_paused">in pausa. nessun dispositivo raggiunge questo e questo non ne segue nessuno finché non riprendi.</string>
     <string name="link_activity">attività</string>
     <string name="link_activity_none">ancora niente</string>
+    <string name="linux_user_mode_off">modalità utente: off</string>
+    <string name="linux_user_mode_terminals">modalità utente: terminali</string>
+    <string name="linux_user_mode_all">modalità utente: tutto</string>
+    <string name="linux_host_bridge_confirm">ponte host: conferma</string>
+    <string name="linux_host_bridge_root_only">ponte host: solo root</string>
+    <string name="linux_host_bridge_open">ponte host: aperto</string>
+    <string name="host_bridge_confirm_title">consentire l\'azione linux sull\'host?</string>
+    <string name="host_bridge_confirm_allow">consenti</string>
 </resources>

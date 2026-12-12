@@ -138,7 +138,7 @@ class Runtime(
     val phoneFolders = PhoneFolders(context)
 
     /** `omalauncher` in the guest; `phone` is its old name. */
-    private val phoneBridge by lazy { PhoneBridge(context, proot, location, calendar, { widgets.airpods }, phoneFolders, { computerLink }, { deviceSync }, { desktop }, scope, openSpotlight = { openSpotlight() }) }
+    private val phoneBridge by lazy { PhoneBridge(context, proot, style, location, calendar, { widgets.airpods }, phoneFolders, { computerLink }, { deviceSync }, { desktop }, scope, openSpotlight = { openSpotlight() }) }
 
     /** Computers linked through the Omarchy plugin, over SSH to the guest. */
     val computerLink: ComputerLink by lazy { ComputerLink(context, proot, widgets, themes, scope, { deviceSync.devices.isNotEmpty() }).also { it.onPauseChanged = { deviceSync.pauseChanged() } } }
@@ -288,7 +288,7 @@ class Runtime(
             snapshotFlow { style.style[Style.DESKTOP_SCALE] }.drop(1).collect { desktop.onStyleChanged() }
         }
         scope.launch {
-            snapshotFlow { style.style[Style.TERMINAL_USER_MODE] }.drop(1).collect { desktop.syncUserMode(it) }
+            snapshotFlow { style.style.effectiveUserMode() }.drop(1).collect { desktop.syncUserMode(it) }
         }
         keyboard.imeBridge = imeBridge
         keyboard.isDesktopFocused = { desktop.window != null && wm.focused === desktop.window }
@@ -593,7 +593,7 @@ class Runtime(
         themes.renderGuest()
         withContext(Dispatchers.IO) {
             provisioner.sync()
-            desktop.syncUserMode(style.style[Style.TERMINAL_USER_MODE])
+            desktop.syncUserMode(style.style.effectiveUserMode())
             mcpBridge.registerAgents()
             audio.start()
             sessionBus.start()
@@ -765,7 +765,7 @@ class Runtime(
             return
         }
         val runs = agent ?: AGENTS.firstOrNull { it.name == name }
-        val userMode = command == null && runs == null && style.style[Style.TERMINAL_USER_MODE] && proot.ksuActive
+        val userMode = command == null && runs == null && style.style.effectiveUserMode() != "off" && proot.ksuActive
         if (builtInTerminal) {
             val window = terminalWindows.add(command, name, runs, terminalFont.sizeOf(command), userMode)
             openWindowTask(name, runs, "omarchy://${TerminalWindows.HOST}/${window.id}", displayId)
@@ -947,7 +947,7 @@ class Runtime(
         displayId: Int = Display.DEFAULT_DISPLAY,
     ) {
         noteLaunchDisplay(displayId)
-        start(command, keepChildren = true, forceProot = false, dropUid = true) {}
+        start(command, keepChildren = true, forceProot = false, dropUid = style.style.effectiveUserMode() == "all") {}
     }
 
     private fun start(

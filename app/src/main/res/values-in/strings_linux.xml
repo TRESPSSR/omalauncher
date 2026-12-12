@@ -229,4 +229,12 @@
     <string name="link_paused">dijeda. tidak ada perangkat yang bisa menjangkau perangkat ini dan perangkat ini tidak mengikuti yang lain sampai kamu melanjutkan.</string>
     <string name="link_activity">aktivitas</string>
     <string name="link_activity_none">belum ada</string>
+    <string name="linux_user_mode_off">mode pengguna: mati</string>
+    <string name="linux_user_mode_terminals">mode pengguna: terminal</string>
+    <string name="linux_user_mode_all">mode pengguna: semua</string>
+    <string name="linux_host_bridge_confirm">jembatan host: konfirmasi</string>
+    <string name="linux_host_bridge_root_only">jembatan host: root saja</string>
+    <string name="linux_host_bridge_open">jembatan host: terbuka</string>
+    <string name="host_bridge_confirm_title">izinkan tindakan linux di host?</string>
+    <string name="host_bridge_confirm_allow">izinkan</string>
 </resources>

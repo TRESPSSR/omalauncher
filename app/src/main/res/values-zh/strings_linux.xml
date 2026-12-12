@@ -229,4 +229,12 @@
     <string name="link_paused">已暂停。恢复之前，任何设备都无法访问此设备，它也不跟随任何设备。</string>
     <string name="link_activity">活动</string>
     <string name="link_activity_none">暂无</string>
+    <string name="linux_user_mode_off">用户模式：关</string>
+    <string name="linux_user_mode_terminals">用户模式：终端</string>
+    <string name="linux_user_mode_all">用户模式：全部</string>
+    <string name="linux_host_bridge_confirm">宿主桥接：确认</string>
+    <string name="linux_host_bridge_root_only">宿主桥接：仅 root</string>
+    <string name="linux_host_bridge_open">宿主桥接：开放</string>
+    <string name="host_bridge_confirm_title">允许来自 Linux 的宿主操作？</string>
+    <string name="host_bridge_confirm_allow">允许</string>
 </resources>

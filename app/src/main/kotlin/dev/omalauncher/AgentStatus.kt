@@ -6,9 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.FileObserver
-import android.system.ErrnoException
 import android.system.Os
-import android.system.OsConstants
 import android.util.Log
 import dev.omalauncher.linux.AgentEvent
 import dev.omalauncher.linux.AgentHooks
@@ -34,6 +32,7 @@ class AgentStatus(
     private val onFocusAgent: (String) -> Boolean,
 ) {
     private val inbox = File(proot.runtimeDir, INBOX)
+    private val replies = File(proot.runtimeDir, REPLIES)
     private val notifications = AgentNotifications(context)
     private val model = AgentSessionModel()
     private var observer: FileObserver? = null
@@ -99,7 +98,10 @@ class AgentStatus(
 
     private fun startWatching() {
         inbox.mkdirs()
-        runCatching { Os.chmod(inbox.path, 0x1ff) }
+        runCatching { Os.chmod(inbox.path, "1777".toInt(8)) }
+        replies.mkdirs()
+        runCatching { Os.chmod(replies.path, "755".toInt(8)) }
+        runCatching { replies.listFiles()?.forEach { it.delete() } }
         drain()
         if (observer != null) return
         val obs =
@@ -121,6 +123,7 @@ class AgentStatus(
         observer?.stopWatching()
         observer = null
         runCatching { inbox.listFiles()?.forEach { it.delete() }; inbox.delete() }
+        runCatching { replies.listFiles()?.forEach { it.delete() }; replies.delete() }
     }
 
     private fun drain() {
@@ -138,7 +141,6 @@ class AgentStatus(
         if (text == null) return
         when (val msg = AgentMessage.parse(text)) {
             is AgentMessage.Report -> handleReport(id, msg)
-            is AgentMessage.Answer -> answer(msg.request, msg.allow, -1)
             null -> {}
         }
     }
@@ -194,27 +196,28 @@ class AgentStatus(
         answer: String,
     ): Boolean {
         if (!AgentMessage.ID.matches(id)) return false
-        val fifo = File(inbox, "$id.fifo")
-        return try {
-            val fd = Os.open(fifo.path, OsConstants.O_WRONLY or OsConstants.O_NONBLOCK, 0)
-            try {
-                val bytes = "$answer\n".toByteArray()
-                Os.write(fd, bytes, 0, bytes.size) == bytes.size
-            } finally {
-                Os.close(fd)
+        val cutoff = System.currentTimeMillis() - REPLY_TTL_MS
+        runCatching {
+            replies.listFiles()?.forEach { f ->
+                if (f.lastModified() < cutoff) f.delete()
             }
-        } catch (_: ErrnoException) {
-            false
-        }
+            replies.mkdirs()
+            Os.chmod(replies.path, "755".toInt(8))
+            val target = File(replies, "$id.ans")
+            writeAtomically(target, "$answer\n".toByteArray())
+            Os.chmod(target.path, "444".toInt(8))
+        }.isSuccess.let { return it }
     }
 
     companion object {
         private const val TAG = "agent-status"
         const val INBOX = "agent-status"
+        const val REPLIES = "agent-status-replies"
         private const val ALLOW = "allow"
         private const val DENY = "deny"
         private const val ASK = "ask"
         private const val MAX_REQUEST = 2L shl 20
+        private const val REPLY_TTL_MS = 10 * 60_000L
     }
 }
 

@@ -288,4 +288,12 @@
     <string name="link_paused">مکث شده. تا ادامه ندهید، هیچ دستگاهی به این دستگاه نمی‌رسد و این دستگاه هم از هیچ‌کدام پیروی نمی‌کند.</string>
     <string name="link_activity">فعالیت</string>
     <string name="link_activity_none">هنوز چیزی نیست</string>
+    <string name="linux_user_mode_off">حالت کاربر: خاموش</string>
+    <string name="linux_user_mode_terminals">حالت کاربر: ترمینال‌ها</string>
+    <string name="linux_user_mode_all">حالت کاربر: همه</string>
+    <string name="linux_host_bridge_confirm">پل میزبان: تایید</string>
+    <string name="linux_host_bridge_root_only">پل میزبان: فقط روت</string>
+    <string name="linux_host_bridge_open">پل میزبان: باز</string>
+    <string name="host_bridge_confirm_title">اجازه اقدام لینوکس روی دستگاه داده شود؟</string>
+    <string name="host_bridge_confirm_allow">اجازه</string>
 </resources>

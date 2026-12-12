@@ -23,6 +23,7 @@ class Proot(
     val tmpDir = File(filesDir, "tmp")
 
     val runtimeDir = File(filesDir, "xdg")
+    val chrootStateDir = File(filesDir, "chroot-state")
     val waylandSocket = File(runtimeDir, "wayland-0")
     val keymap = File(filesDir, "keymap.xkb")
 
@@ -84,6 +85,13 @@ class Proot(
      */
     private val linkStore = File(rootfs, "var/lib/proot/l2s")
 
+    private val sharedConfigBinds =
+        listOf(
+            "$SHARED_CONFIG/widgets" to LauncherData.widgetsDir(context),
+            "$SHARED_CONFIG/style" to LauncherData.styleDir(context),
+            "$SHARED_CONFIG/home" to LauncherData.homeDir(context),
+        )
+
     private val dataBinds =
         listOf(
             "$GUEST_HOME/.local/share/omarchy" to LauncherData.omarchyDir(context),
@@ -109,13 +117,13 @@ class Proot(
     /** Android's CJK font is the one file bound: the rootfs has only its empty stand-in, which the built-in terminal failed to read as a font. */
     fun hostFile(guestPath: String): File {
         if (guestPath == GUEST_CJK_FONT && cjkFont.isFile) return cjkFont
-        for ((guest, host) in binds) {
+        for ((guest, host) in binds + sharedConfigBinds) {
             if (guestPath == guest || guestPath.startsWith("$guest/")) return File(host, guestPath.removePrefix(guest).removePrefix("/"))
         }
         return File(rootfs, guestPath.removePrefix("/"))
     }
 
-    private val visible by lazy { (listOf(rootfs) + binds.map { it.second }).map { it.canonicalFile } }
+    private val visible by lazy { (listOf(rootfs) + (binds + sharedConfigBinds).map { it.second }).map { it.canonicalFile } }
 
     fun guestVisible(real: File) = visible.any { real.startsWith(it) }
 
@@ -131,7 +139,7 @@ class Proot(
     fun guestFile(guestPath: String): File? = runCatching { guestFs.host(guestPath) }.getOrNull()
 
     fun guestPath(host: File): String? {
-        for ((guest, dir) in binds) {
+        for ((guest, dir) in binds + sharedConfigBinds) {
             if (host.startsWith(dir)) return (guest + "/" + host.relativeTo(dir).path).trimEnd('/')
         }
         return if (host.startsWith(rootfs)) "/" + host.relativeTo(rootfs).path else null
@@ -140,6 +148,8 @@ class Proot(
     /** Call once, before any guest runs. */
     fun prepare() {
         installChrootScript()
+        chrootStateDir.mkdirs()
+        runCatching { android.system.Os.chmod(chrootStateDir.path, "700".toInt(8)) }
         val useKsu = ksuChroot && KernelSu.chrootCapable(force = true)
         if (useKsu) {
             thread(name = "ksu-grant", isDaemon = true) {
@@ -154,7 +164,7 @@ class Proot(
         }
         // proot skips a bind whose host directory is missing, and the guest would then write into the rootfs.
         // The empty mount points make the bound directories show up in listings of their parents.
-        for ((guest, host) in dataBinds) {
+        for ((guest, host) in dataBinds + sharedConfigBinds) {
             host.mkdirs()
             if (rootfs.isDirectory) File(rootfs, guest.removePrefix("/")).mkdirs()
         }
@@ -261,6 +271,7 @@ class Proot(
         val rootPath = runCatching { rootfs.canonicalPath }.getOrDefault(rootfs.absolutePath)
         val tmpPath = runCatching { tmpDir.canonicalPath }.getOrDefault(tmpDir.absolutePath)
         val runPath = runCatching { runtimeDir.canonicalPath }.getOrDefault(runtimeDir.absolutePath)
+        val statePath = runCatching { chrootStateDir.canonicalPath }.getOrDefault(chrootStateDir.absolutePath)
         val storagePath = if (PhoneStorage.supported()) PhoneStorage.root.absolutePath else ""
         val fontPath = if (cjkFont.isFile) cjkFont.absolutePath else ""
         val bindsArg =
@@ -275,7 +286,8 @@ class Proot(
                 "OMALAUNCHER_DBUS=${shellQuote(SessionBus.ADDRESS)}",
                 "OMALAUNCHER_WAYLAND=${shellQuote(waylandSocket.name)}",
                 "OMALAUNCHER_GRAPHICS_ENV=${shellQuote(graphicsEnv.joinToString("\n"))}",
-                "OMALAUNCHER_DROP_UID=${if (dropUid) "1" else "0"}",
+                "OMALAUNCHER_CHROOT_STATE_DIR=${shellQuote(statePath)}",
+                "OMALAUNCHER_RUN_AS_ALARM=${if (dropUid) "1" else "0"}",
             ).joinToString(" ")
         val inner =
             "export $envPrefix; exec /system/bin/sh ${shellQuote(chrootScript.absolutePath)} " +
@@ -468,6 +480,8 @@ class Proot(
         const val GUEST_DOWNLOADS = "$GUEST_HOME/Downloads"
 
         const val GUEST_RUNTIME_DIR = "/run/user/0"
+
+        const val SHARED_CONFIG = "/var/lib/omalauncher/config"
 
         private const val FAST_LANE = "/usr/local/lib/libfastpath.so"
 

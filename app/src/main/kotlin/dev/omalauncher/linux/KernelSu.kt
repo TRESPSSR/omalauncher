@@ -202,14 +202,25 @@ object KernelSu {
         return exec("appwidget grantbind --package ${shellQuote(packageName)} --user 0", timeoutSeconds = 5).ok
     }
 
-    fun pmInstall(hostApk: File): RootResult {
+    internal fun pmInstallScript(
+        srcPath: String,
+        dstPath: String,
+        grantPermissions: Boolean,
+    ): String {
+        val src = shellQuote(srcPath)
+        val dst = shellQuote(dstPath)
+        val flags = if (grantPermissions) "-r -g" else "-r"
+        return "cp $src $dst && chmod 644 $dst && pm install $flags $dst; rc=$?; rm -f $dst; exit \$rc"
+    }
+
+    fun pmInstall(
+        hostApk: File,
+        grantPermissions: Boolean = false,
+    ): RootResult {
         if (!available()) return RootResult(1, "KernelSU root not granted")
         if (!hostApk.isFile) return RootResult(1, "APK not found: ${hostApk.path}")
         val tmp = "/data/local/tmp/omalauncher-install-${System.nanoTime()}.apk"
-        val src = shellQuote(hostApk.absolutePath)
-        val dst = shellQuote(tmp)
-        val script = "cp $src $dst && chmod 644 $dst && pm install -r -g $dst; rc=$?; rm -f $dst; exit \$rc"
-        return exec(script, timeoutSeconds = 120)
+        return exec(pmInstallScript(hostApk.absolutePath, tmp, grantPermissions), timeoutSeconds = 120)
     }
 
     fun pmUninstall(packageName: String): RootResult {

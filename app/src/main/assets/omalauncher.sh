@@ -61,7 +61,8 @@ usage: omalauncher location       {lat, lon, accuracy (metres), time}, approxima
        omalauncher-sync call <request>...
                                   a request to a device this phone follows, as
                                   JSON (omalauncher-sync --help lists them)
-       omalauncher install <apk>  installs an Android APK via KernelSU root
+       omalauncher install [--grant] <apk>
+                                  installs an Android APK via KernelSU root
        omalauncher uninstall <pkg>
                                   uninstalls an Android package via KernelSU root
        omalauncher forcestop <pkg>
@@ -115,6 +116,14 @@ while [ $# -gt 0 ]; do
       break
       ;;
     -h | --help) usage help ;;
+    --grant)
+      if [ "$cmd" = install ]; then
+        words+=("--grant")
+      else
+        echo "omalauncher: $cmd has no option $1 (put -- before a word that starts with -)" >&2
+        exit 2
+      fi
+      ;;
     -?*)
       echo "omalauncher: $cmd has no option $1 (put -- before a word that starts with -)" >&2
       exit 2
@@ -129,12 +138,29 @@ case $1 in
   root) [ $# -le 2 ] || usage ;;
   desktop) [ $# -le 3 ] || usage ;;
   install)
-    [ $# -eq 2 ] || usage
-    if [ ! -f "$2" ]; then
-      echo "omalauncher: install: $2 isn't a file" >&2
+    grant=0
+    apk=
+    shift
+    while [ $# -gt 0 ]; do
+      if [ "$1" = "--grant" ] && [ "$grant" -eq 0 ]; then
+        grant=1
+      elif [ -z "$apk" ]; then
+        apk=$1
+      else
+        usage
+      fi
+      shift
+    done
+    [ -n "$apk" ] || usage
+    if [ ! -f "$apk" ]; then
+      echo "omalauncher: install: $apk isn't a file" >&2
       exit 2
     fi
-    set -- install "$(absolute "$2")"
+    if [ "$grant" -eq 1 ]; then
+      set -- install --grant "$(absolute "$apk")"
+    else
+      set -- install "$(absolute "$apk")"
+    fi
     ;;
   uninstall | forcestop | freeze | unfreeze) [ $# -eq 2 ] && [ -n "$2" ] || usage ;;
   toggle) [ $# -ge 2 ] && [ $# -le 3 ] && [ -n "$2" ] || usage ;;
@@ -179,9 +205,64 @@ case $1 in
   link) [ $# -ge 3 ] || usage ;;
   *) usage ;;
 esac
-if [ ! -d "$inbox" ]; then
+sock=${OMALAUNCHER_PHONE_SOCK:-}
+if [ -z "$sock" ]; then
+  if [ -n "${OMALAUNCHER_INBOX:-}" ]; then
+    sock="${inbox%/phone}/phone.sock"
+  elif [ -S "${XDG_RUNTIME_DIR:-/run/user/0}/phone.sock" ]; then
+    sock="${XDG_RUNTIME_DIR:-/run/user/0}/phone.sock"
+  else
+    sock=/run/user/0/phone.sock
+  fi
+fi
+
+if [ ! -S "$sock" ] && [ ! -d "$inbox" ]; then
   echo "omalauncher: the launcher isn't listening; is it running?" >&2
   exit 4
+fi
+
+if [ -S "$sock" ] && command -v python3 >/dev/null 2>&1; then
+  reply=$(OMALAUNCHER_SOCK="$sock" python3 -B - "$@" <<'PY'
+import os, socket, struct, sys
+sock_path = os.environ["OMALAUNCHER_SOCK"]
+payload = "".join(a + "\0" for a in sys.argv[1:]).encode("utf-8")
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(125.0)
+try:
+    s.connect(sock_path)
+    s.sendall(struct.pack("<I", len(payload)) + payload)
+    s.shutdown(socket.SHUT_WR)
+    chunks = []
+    while True:
+        c = s.recv(65536)
+        if not c:
+            break
+        chunks.append(c)
+    data = b"".join(chunks).decode("utf-8", "replace")
+    if not data:
+        sys.exit(4)
+    sys.stdout.write(data)
+except OSError:
+    sys.exit(4)
+finally:
+    s.close()
+PY
+  ) || {
+    echo "omalauncher: the launcher didn't answer; is it running?" >&2
+    exit 4
+  }
+  reply=${reply%$'\n'}
+  case ${reply%%$'\n'*} in
+    ok)
+      [ "$reply" = ok ] || printf '%s\n' "${reply#*$'\n'}"
+      exit 0
+      ;;
+    usage:*) code=2 ;;
+    denied:*) code=3 ;;
+    *) code=1 ;;
+  esac
+  echo "omalauncher: ${reply#*: }" >&2
+  exit $code
 fi
 
 # bash's own sleep and rm, where it has them, rather than starting them as

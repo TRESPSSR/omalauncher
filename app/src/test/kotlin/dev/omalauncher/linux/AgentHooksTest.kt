@@ -36,6 +36,7 @@ class AgentHooksTest {
         val resolved = model.resolve("req-1", 200L)
         assertEquals(AgentPhase.Running, resolved?.phase)
         assertNull(resolved?.request)
+        assertNull(AgentMessage.parse("answer\nreq-1\nallow\n"))
     }
 
     @Test fun mergesAntigravityHooksAndParsesCamelCaseEvents() {

@@ -308,4 +308,12 @@
     <string name="link_paused">متوقف مؤقتا. لا يصل أي جهاز إلى هذا الجهاز ولا يتبع هو أي جهاز حتى تستأنف.</string>
     <string name="link_activity">النشاط</string>
     <string name="link_activity_none">لا شيء بعد</string>
+    <string name="linux_user_mode_off">وضع المستخدم: إيقاف</string>
+    <string name="linux_user_mode_terminals">وضع المستخدم: الطرفيات</string>
+    <string name="linux_user_mode_all">وضع المستخدم: الكل</string>
+    <string name="linux_host_bridge_confirm">جسر المضيف: تأكيد</string>
+    <string name="linux_host_bridge_root_only">جسر المضيف: الجذر فقط</string>
+    <string name="linux_host_bridge_open">جسر المضيف: مفتوح</string>
+    <string name="host_bridge_confirm_title">السماح بإجراء المضيف من لينكس؟</string>
+    <string name="host_bridge_confirm_allow">سماح</string>
 </resources>

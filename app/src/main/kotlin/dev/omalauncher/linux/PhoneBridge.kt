@@ -1,8 +1,17 @@
 package dev.omalauncher.linux
 
 import android.content.Context
+import android.net.LocalServerSocket
 import android.os.FileObserver
+import android.os.ParcelFileDescriptor
+import android.system.Os
 import android.util.Log
+import dev.omalauncher.HostBridgeConfirmActivity
+import dev.omalauncher.theme.Style
+import dev.omalauncher.theme.StyleStore
+import dev.omalauncher.wayland.Native
+import java.io.EOFException
+import java.io.InputStream
 import androidx.annotation.AnyThread
 import dev.omalauncher.BuildConfig
 import dev.omalauncher.storage.PhoneFolders
@@ -57,6 +66,7 @@ private const val TAG = "phone"
 class PhoneBridge(
     private val context: Context,
     private val proot: Proot,
+    private val style: StyleStore,
     private val location: PhoneLocation,
     private val calendar: PhoneCalendar,
     private val airpods: () -> AirPods,
@@ -68,7 +78,12 @@ class PhoneBridge(
     private val openSpotlight: () -> Unit = {},
 ) {
     private val inbox = File(proot.runtimeDir, "phone")
+    private val socketFile = File(proot.runtimeDir, "phone.sock")
     private var observer: FileObserver? = null
+
+    @Volatile private var serverPfd: ParcelFileDescriptor? = null
+
+    @Volatile private var socketStarted = false
 
     fun managed(): List<Managed> {
         val bin = File(proot.rootfs, "usr/local/bin")
@@ -83,6 +98,10 @@ class PhoneBridge(
 
     @AnyThread
     fun start() {
+        if (!socketStarted) {
+            socketStarted = true
+            kotlin.concurrent.thread(name = "phone-bridge-sock", isDaemon = true) { acceptLoop() }
+        }
         if (observer != null) return
         inbox.mkdirs()
         inbox.listFiles()?.forEach { it.delete() }
@@ -100,43 +119,133 @@ class PhoneBridge(
             }.also { it.startWatching() }
     }
 
+    private fun acceptLoop() {
+        socketFile.parentFile?.mkdirs()
+        val fd = Native.listen(socketFile.path)
+        if (fd < 0) {
+            Log.w(TAG, "listen failed on ${socketFile.path}: ${-fd}")
+            return
+        }
+        val pfd = ParcelFileDescriptor.adoptFd(fd)
+        serverPfd = pfd
+        runCatching { Os.chmod(socketFile.path, "666".toInt(8)) }
+        val server =
+            runCatching { LocalServerSocket(pfd.fileDescriptor) }.getOrElse { e ->
+                Log.w(TAG, "LocalServerSocket failed on ${socketFile.path}", e)
+                return
+            }
+        while (true) {
+            val client =
+                runCatching { server.accept() }.getOrElse { e ->
+                    Log.w(TAG, "accept failed on ${socketFile.path}", e)
+                    return
+                }
+            scope.launch(Dispatchers.IO) {
+                client.use { sock ->
+                    runCatching {
+                        sock.soTimeout = 10_000
+                        val peerUid = sock.peerCredentials.uid
+                        val input = sock.inputStream
+                        val lenBytes = readExact(input, 4) ?: return@runCatching
+                        val len =
+                            (lenBytes[0].toInt() and 0xFF) or
+                                ((lenBytes[1].toInt() and 0xFF) shl 8) or
+                                ((lenBytes[2].toInt() and 0xFF) shl 16) or
+                                ((lenBytes[3].toInt() and 0xFF) shl 24)
+                        if (len <= 0 || len > MAX_SOCKET_REQ) return@runCatching
+                        val raw = readExact(input, len) ?: return@runCatching
+                        val args = String(raw, Charsets.UTF_8).removeSuffix("\u0000").split('\u0000')
+                        val reply = handleArgs(args, peerUid)
+                        sock.outputStream.apply {
+                            write((reply.text + "\n").toByteArray(Charsets.UTF_8))
+                            flush()
+                        }
+                    }.onFailure { Log.w(TAG, "socket client error", it) }
+                }
+            }
+        }
+    }
+
+    private fun readExact(
+        input: InputStream,
+        n: Int,
+    ): ByteArray? {
+        val buf = ByteArray(n)
+        var off = 0
+        while (off < n) {
+            val r =
+                try {
+                    input.read(buf, off, n - off)
+                } catch (_: EOFException) {
+                    return null
+                }
+            if (r <= 0) return null
+            off += r
+        }
+        return buf
+    }
+
     private suspend fun receive(id: String) {
         val request = File(inbox, "$id.req")
         val args = withContext(Dispatchers.IO) { runCatching { request.readText() }.getOrNull().also { request.delete() } }?.removeSuffix("\u0000")?.split('\u0000') ?: return
-        val reply =
-            try {
-                when (args[0]) {
-                    "location" -> location()
-                    "calendar" -> calendar(args.getOrNull(1))
-                    "battery" -> battery()
-                    "share" -> share(args.drop(1).filter { it.isNotEmpty() })
-                    "version" -> Answer.Ok(Obj(mapOf("version" to Str(BuildConfig.VERSION_NAME), "versionCode" to Num(BuildConfig.VERSION_CODE.toDouble()), "commands" to Lst(COMMANDS.map(::Str)))))
-                    "notify" -> notify(args.getOrNull(1).orEmpty(), args.getOrNull(2)?.takeIf { it.isNotEmpty() })
-                    "airpods" -> airpods(args.getOrNull(1)?.takeIf { it.isNotEmpty() }, args.getOrNull(2))
-                    "folders" -> withContext(Dispatchers.IO) { folders() }
-                    "ls" -> withContext(Dispatchers.IO) { ls(args.getOrNull(1).orEmpty()) }
-                    "get" -> withContext(Dispatchers.IO) { get(args.drop(1)) }
-                    "put" -> withContext(Dispatchers.IO) { put(args.drop(1)) }
-                    "pick" -> pick(args.getOrNull(1)?.takeIf { it.isNotEmpty() } ?: Proot.GUEST_DOWNLOADS)
-                    "link" -> link().handle(args.drop(1), deviceSync())
-                    "devices" -> link().devices(args.drop(1), deviceSync())
-                    "install" -> withContext(Dispatchers.IO) { installApk(args.getOrNull(1)) }
-                    "uninstall" -> withContext(Dispatchers.IO) { uninstallPkg(args.getOrNull(1)) }
-                    "forcestop" -> withContext(Dispatchers.IO) { forceStopPkg(args.getOrNull(1)) }
-                    "freeze" -> withContext(Dispatchers.IO) { setFrozen(args.getOrNull(1), frozen = true) }
-                    "unfreeze" -> withContext(Dispatchers.IO) { setFrozen(args.getOrNull(1), frozen = false) }
-                    "toggle" -> withContext(Dispatchers.IO) { toggleSystem(args.getOrNull(1), args.getOrNull(2)) }
-                    "root" -> withContext(Dispatchers.IO) { rootStatus(args.getOrNull(1)) }
-                    "desktop" -> desktopCommand(args.getOrNull(1), args.getOrNull(2))
-                    else -> Answer.Usage("unknown command '${args[0]}'")
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "phone ${args[0]} failed", e)
-                Answer.Error("${args[0]} failed: ${e.message}")
-            }
+        val reply = handleArgs(args, peerUid = null)
         val text = reply.text
         withContext(Dispatchers.IO) {
             if (File(inbox, "$id.ack").exists()) runCatching { writeAtomically(File(inbox, "$id.done"), (text + "\n").toByteArray()) }
+        }
+    }
+
+    private suspend fun authorizePrivileged(
+        args: List<String>,
+        peerUid: Int?,
+    ): Answer? {
+        val decision = decideHostBridge(style.style[Style.LINUX_HOST_BRIDGE_POLICY], proot.ksuActive, peerUid)
+        return when (decision) {
+            is HostBridgeDecision.Allow -> null
+            is HostBridgeDecision.Deny -> Answer.Denied(decision.reason)
+            is HostBridgeDecision.Confirm -> {
+                val summary = args.joinToString(" ").take(200)
+                if (HostBridgeConfirmActivity.request(context, summary)) null else Answer.Denied("user declined host action")
+            }
+        }
+    }
+
+    private suspend fun handleArgs(
+        args: List<String>,
+        peerUid: Int?,
+    ): Answer {
+        if (isPrivilegedCommand(args)) {
+            authorizePrivileged(args, peerUid)?.let { return it }
+        }
+        return try {
+            when (args[0]) {
+                "location" -> location()
+                "calendar" -> calendar(args.getOrNull(1))
+                "battery" -> battery()
+                "share" -> share(args.drop(1).filter { it.isNotEmpty() })
+                "version" -> Answer.Ok(Obj(mapOf("version" to Str(BuildConfig.VERSION_NAME), "versionCode" to Num(BuildConfig.VERSION_CODE.toDouble()), "commands" to Lst(COMMANDS.map(::Str)))))
+                "notify" -> notify(args.getOrNull(1).orEmpty(), args.getOrNull(2)?.takeIf { it.isNotEmpty() })
+                "airpods" -> airpods(args.getOrNull(1)?.takeIf { it.isNotEmpty() }, args.getOrNull(2))
+                "folders" -> withContext(Dispatchers.IO) { folders() }
+                "ls" -> withContext(Dispatchers.IO) { ls(args.getOrNull(1).orEmpty()) }
+                "get" -> withContext(Dispatchers.IO) { get(args.drop(1)) }
+                "put" -> withContext(Dispatchers.IO) { put(args.drop(1)) }
+                "pick" -> pick(args.getOrNull(1)?.takeIf { it.isNotEmpty() } ?: Proot.GUEST_DOWNLOADS)
+                "link" -> link().handle(args.drop(1), deviceSync())
+                "devices" -> link().devices(args.drop(1), deviceSync())
+                "install" -> withContext(Dispatchers.IO) { installApk(args.drop(1)) }
+                "uninstall" -> withContext(Dispatchers.IO) { uninstallPkg(args.getOrNull(1)) }
+                "forcestop" -> withContext(Dispatchers.IO) { forceStopPkg(args.getOrNull(1)) }
+                "freeze" -> withContext(Dispatchers.IO) { setFrozen(args.getOrNull(1), frozen = true) }
+                "unfreeze" -> withContext(Dispatchers.IO) { setFrozen(args.getOrNull(1), frozen = false) }
+                "toggle" -> withContext(Dispatchers.IO) { toggleSystem(args.getOrNull(1), args.getOrNull(2)) }
+                "root" -> withContext(Dispatchers.IO) { rootStatus(args.getOrNull(1)) }
+                "desktop" -> desktopCommand(args.getOrNull(1), args.getOrNull(2))
+                else -> Answer.Usage("unknown command '${args[0]}'")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "phone ${args[0]} failed", e)
+            Answer.Error("${args[0]} failed: ${e.message}")
         }
     }
 
@@ -368,7 +477,7 @@ class PhoneBridge(
                 }
             }.getOrElse { RootResult(-1, it.toString()) }
         if (!proot.ksuActive) proot.ksuUnmountAll()
-        val chrootLog = runCatching { File(proot.tmpDir, "chroot-err.log").takeIf { it.isFile }?.readText()?.takeLast(4000) }.getOrNull().orEmpty()
+        val chrootLog = runCatching { File(proot.chrootStateDir, "chroot-err.log").takeIf { it.isFile }?.readText()?.takeLast(4000) }.getOrNull().orEmpty()
         val launchErr = runCatching { File(proot.tmpDir, "last-launch-err.log").takeIf { it.isFile }?.readText()?.takeLast(4000) }.getOrNull().orEmpty()
         val logcat =
             runCatching {
@@ -398,11 +507,20 @@ class PhoneBridge(
         )
     }
 
-    private fun installApk(path: String?): Answer {
-        if (path.isNullOrBlank()) return Answer.Usage("install: an apk path")
+    private fun installApk(args: List<String>): Answer {
+        var grant = false
+        var path: String? = null
+        for (arg in args) {
+            when {
+                arg == "--grant" && !grant -> grant = true
+                path == null -> path = arg
+                else -> return Answer.Usage("install: [--grant] <apk>")
+            }
+        }
+        if (path.isNullOrBlank()) return Answer.Usage("install: [--grant] <apk>")
         if (!KernelSu.available()) return Answer.Denied("KernelSU root is not granted for this launcher")
-        val file = proot.guestFile(path)?.takeIf { it.isFile } ?: File(path).takeIf { it.isFile } ?: return Answer.Error("install: no file $path")
-        val res = KernelSu.pmInstall(file)
+        val file = proot.guestFile(path)?.takeIf { it.isFile } ?: return Answer.Error("install: no file $path")
+        val res = KernelSu.pmInstall(file, grantPermissions = grant)
         return if (res.ok) Answer.Ok(Obj(mapOf("installed" to Str(file.name), "output" to Str(res.output)))) else Answer.Error("install failed: ${res.output}")
     }
 
@@ -530,12 +648,49 @@ class PhoneBridge(
         ) : Answer("denied: $message")
     }
 
-    private companion object {
+    internal sealed interface HostBridgeDecision {
+        data object Allow : HostBridgeDecision
+
+        data object Confirm : HostBridgeDecision
+
+        data class Deny(
+            val reason: String,
+        ) : HostBridgeDecision
+    }
+
+    companion object {
+        private const val TAG = "phone"
+        private const val MAX_SOCKET_REQ = 1024 * 1024
         const val COMMAND = "omalauncher"
         const val OLD_COMMAND = "phone"
         const val SCRIPT = "$COMMAND.sh"
         val COMMANDS = listOf("location", "calendar", "airpods", "battery", "notify", "share", "folders", "ls", "get", "put", "pick", "devices", "install", "uninstall", "forcestop", "freeze", "unfreeze", "toggle", "root", "desktop", "version")
         val TOGGLES = listOf("wifi", "bluetooth", "data", "airplane", "saver", "nfc")
+        private val PRIVILEGED_COMMANDS = setOf("install", "uninstall", "forcestop", "freeze", "unfreeze", "toggle")
+
+        internal fun isPrivilegedCommand(args: List<String>): Boolean =
+            when (val cmd = args.firstOrNull()) {
+                in PRIVILEGED_COMMANDS -> true
+                "root" -> args.getOrNull(1) == "diag"
+                else -> false
+            }
+
+        internal fun decideHostBridge(
+            policy: String,
+            ksuActive: Boolean,
+            peerUid: Int?,
+        ): HostBridgeDecision =
+            when (policy) {
+                "open" -> HostBridgeDecision.Allow
+                "root-only" ->
+                    when {
+                        !ksuActive -> HostBridgeDecision.Deny("host-bridge-policy is root-only, which requires KernelSU chroot (PRoot has no kernel UID boundary); switch to confirm or open")
+                        peerUid == 0 -> HostBridgeDecision.Allow
+                        else -> HostBridgeDecision.Deny("requires root (uid 0); run via sudo or change linux.host-bridge-policy")
+                    }
+                else -> if (ksuActive && peerUid == 0) HostBridgeDecision.Allow else HostBridgeDecision.Confirm
+            }
+
         const val NO_NOTIFICATIONS = "the launcher may not post notifications; turn them on in its settings (permissions), or the \"agents and scripts\" ones in Android's"
         const val NOT_ALLOWED = "the launcher isn't allowed the %s; a widget that shows it asks, or Android's settings for the app"
         const val LOCATION_MS = 10_000L

@@ -327,7 +327,7 @@ class DesktopActivity : ComponentActivity() {
                     add(KeyboardShortcutInfo(getString(R.string.shortcut_import_image), KeyEvent.KEYCODE_I, KeyEvent.META_CTRL_ON or KeyEvent.META_ALT_ON))
                     add(KeyboardShortcutInfo(getString(R.string.shortcut_app_menu), KeyEvent.KEYCODE_SPACE, KeyEvent.META_ALT_ON))
                     add(KeyboardShortcutInfo(getString(R.string.shortcut_terminal), KeyEvent.KEYCODE_ENTER, KeyEvent.META_META_ON))
-                    if (runtime.proot.ksuActive && runtime.style.style[Style.TERMINAL_USER_MODE]) {
+                    if (runtime.proot.ksuActive && runtime.style.style.effectiveUserMode() != "off") {
                         add(KeyboardShortcutInfo(getString(R.string.shortcut_root_terminal), KeyEvent.KEYCODE_ENTER, KeyEvent.META_META_ON or KeyEvent.META_SHIFT_ON))
                     }
                 },

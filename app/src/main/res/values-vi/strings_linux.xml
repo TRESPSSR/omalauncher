@@ -243,4 +243,12 @@
     <string name="link_paused">đang tạm dừng. không thiết bị nào truy cập được thiết bị này và nó không theo thiết bị nào cho đến khi bạn tiếp tục.</string>
     <string name="link_activity">hoạt động</string>
     <string name="link_activity_none">chưa có gì</string>
+    <string name="linux_user_mode_off">chế độ người dùng: tắt</string>
+    <string name="linux_user_mode_terminals">chế độ người dùng: terminal</string>
+    <string name="linux_user_mode_all">chế độ người dùng: tất cả</string>
+    <string name="linux_host_bridge_confirm">cầu nối máy chủ: xác nhận</string>
+    <string name="linux_host_bridge_root_only">cầu nối máy chủ: chỉ root</string>
+    <string name="linux_host_bridge_open">cầu nối máy chủ: mở</string>
+    <string name="host_bridge_confirm_title">cho phép thao tác máy chủ từ linux?</string>
+    <string name="host_bridge_confirm_allow">cho phép</string>
 </resources>

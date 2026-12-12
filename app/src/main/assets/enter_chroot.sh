@@ -17,12 +17,33 @@ OVERRIDE_GUEST="/usr/local/share/omalauncher/vulkan-override/icd.json"
 OVERRIDE_LIB=""
 RESOLVED_GRAPHICS_ENV=""
 
-LOG_FILE="$TMP_DIR/chroot-err.log"
+STATE_DIR=${OMALAUNCHER_CHROOT_STATE_DIR:-}
+if [ -z "$STATE_DIR" ]; then
+  case "$ROOTFS" in
+    */*) STATE_DIR="${ROOTFS%/*}/chroot-state" ;;
+    *) STATE_DIR="$TMP_DIR" ;;
+  esac
+fi
+
+ensure_state_dir() {
+  [ -n "$STATE_DIR" ] || return 0
+  mkdir -p "$STATE_DIR" 2>/dev/null || true
+  if [ "${APP_GID:-0}" -gt 0 ] 2>/dev/null; then
+    chown "$APP_GID:$APP_GID" "$STATE_DIR" 2>/dev/null || true
+  fi
+  chmod 700 "$STATE_DIR" 2>/dev/null || true
+}
+
+LOG_FILE="$STATE_DIR/chroot-err.log"
 
 log_err() {
   printf '%s\n' "$*" >&2
+  ensure_state_dir
   printf '%s\n' "$*" >>"$LOG_FILE" 2>/dev/null || true
-  chmod 666 "$LOG_FILE" 2>/dev/null || true
+  if [ "${APP_GID:-0}" -gt 0 ] 2>/dev/null; then
+    chown "$APP_GID:$APP_GID" "$LOG_FILE" 2>/dev/null || true
+  fi
+  chmod 600 "$LOG_FILE" 2>/dev/null || true
 }
 
 is_mounted() {
@@ -264,14 +285,63 @@ ensure_chrome_sandbox() {
   done
 }
 
+ensure_shared_config() {
+  SHARED_DIR="$ROOTFS/var/lib/omalauncher/config"
+  mkdir -p "$SHARED_DIR" "$ROOTFS/root/.config" "$ROOTFS/home/alarm/.config" 2>/dev/null || true
+  chown 0:961 "$SHARED_DIR" 2>/dev/null || true
+  chmod 2775 "$SHARED_DIR" 2>/dev/null || true
+  ROOT_CFG="$ROOTFS/root/.config/omalauncher"
+  if [ -d "$ROOT_CFG" ] && [ ! -L "$ROOT_CFG" ]; then
+    for item in "$ROOT_CFG"/* "$ROOT_CFG"/.[!.]*; do
+      [ -e "$item" ] || continue
+      is_mounted "$item" && continue
+      base=${item##*/}
+      if [ ! -e "$SHARED_DIR/$base" ]; then
+        cp -a "$item" "$SHARED_DIR/$base" 2>/dev/null || true
+      fi
+    done
+    has_cfg_mount=0
+    if [ -r /proc/self/mountinfo ]; then
+      while read -r _i _p _d _rt mp _rs; do
+        case "$mp" in
+          "$ROOT_CFG" | "$ROOT_CFG"/*)
+            has_cfg_mount=1
+            break
+            ;;
+        esac
+      done </proc/self/mountinfo
+    fi
+    if [ "$has_cfg_mount" = "0" ]; then
+      rm -rf "$ROOT_CFG" 2>/dev/null || true
+      ln -sfn ../../var/lib/omalauncher/config "$ROOT_CFG" 2>/dev/null || true
+    fi
+  elif [ ! -L "$ROOT_CFG" ]; then
+    ln -sfn ../../var/lib/omalauncher/config "$ROOT_CFG" 2>/dev/null || true
+  fi
+  if [ ! -L "$ROOTFS/home/alarm/.config/omalauncher" ]; then
+    rm -rf "$ROOTFS/home/alarm/.config/omalauncher" 2>/dev/null || true
+    ln -sfn ../../../var/lib/omalauncher/config "$ROOTFS/home/alarm/.config/omalauncher" 2>/dev/null || true
+    chown -h 961:961 "$ROOTFS/home/alarm/.config/omalauncher" 2>/dev/null || true
+  fi
+  chmod 700 "$ROOTFS/root" 2>/dev/null || true
+  chown 961:961 "$ROOTFS/home/alarm" "$ROOTFS/home/alarm/.config" 2>/dev/null || true
+}
+
 setup_mounts() {
   ROOTFS=$(realpath "$RAW_ROOTFS" 2>/dev/null || printf '%s' "$RAW_ROOTFS")
   TMP_DIR=$(realpath "$TMP_DIR" 2>/dev/null || printf '%s' "$TMP_DIR")
   RUNTIME_DIR=$(realpath "$RUNTIME_DIR" 2>/dev/null || printf '%s' "$RUNTIME_DIR")
   mkdir -p "$TMP_DIR" 2>/dev/null || true
-  LOG_FILE="$TMP_DIR/chroot-err.log"
+  if [ -z "${OMALAUNCHER_CHROOT_STATE_DIR:-}" ]; then
+    case "$ROOTFS" in
+      */*) STATE_DIR="${ROOTFS%/*}/chroot-state" ;;
+      *) STATE_DIR="$TMP_DIR" ;;
+    esac
+  fi
+  ensure_state_dir
+  LOG_FILE="$STATE_DIR/chroot-err.log"
 
-  LOCK_DIR="$TMP_DIR/.chroot-mount.lock"
+  LOCK_DIR="$STATE_DIR/.chroot-mount.lock"
   i=0
   while ! mkdir "$LOCK_DIR" 2>/dev/null; do
     lock_pid=$(cat "$LOCK_DIR/pid" 2>/dev/null || true)
@@ -297,7 +367,10 @@ setup_mounts() {
   fi
 
   : >"$LOG_FILE" 2>/dev/null || true
-  chmod 666 "$LOG_FILE" 2>/dev/null || true
+  if [ "${APP_GID:-0}" -gt 0 ] 2>/dev/null; then
+    chown "$APP_GID:$APP_GID" "$LOG_FILE" 2>/dev/null || true
+  fi
+  chmod 600 "$LOG_FILE" 2>/dev/null || true
 
   mkdir -p "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/dev" "$ROOTFS/tmp" "$ROOTFS/run/user/0" 2>>"$LOG_FILE" || true
 
@@ -391,6 +464,8 @@ setup_mounts() {
     is_mounted "$dst_font" || mount -o bind "$CJK_FONT" "$dst_font" 2>>"$LOG_FILE" || true
   fi
 
+  ensure_shared_config
+
   if [ -n "$DATA_BINDS" ]; then
     old_ifs=$IFS
     IFS='
@@ -400,6 +475,11 @@ setup_mounts() {
       host_path=${pair%%:*}
       guest_path=${pair#*:}
       [ -n "$host_path" ] && [ -n "$guest_path" ] || continue
+      case "$guest_path" in
+        /root/.config/omalauncher/*)
+          guest_path="/var/lib/omalauncher/config/${guest_path#/root/.config/omalauncher/}"
+          ;;
+      esac
       bind_dir "$host_path" "$ROOTFS$guest_path" 1 || true
     done
     IFS=$old_ifs
@@ -427,7 +507,8 @@ setup_mounts() {
 
 # Android SELinux MCS blocks untrusted_app (proot/Wayland/MCP/agent-status) from accessing app_data_file:s0 files created by KSU chroot without the app's categories.
 ensure_selinux_mcs() {
-  LOCK_MCS="$TMP_DIR/.chroot-mcs.lock"
+  ensure_state_dir
+  LOCK_MCS="$STATE_DIR/.chroot-mcs.lock"
   i=0
   while ! mkdir "$LOCK_MCS" 2>/dev/null; do
     [ -e "$ROOTFS/dev/.omalauncher-ctx-ready" ] && return 0
@@ -492,8 +573,9 @@ ensure_selinux_mcs() {
 }
 
 ensure_wayland_sepolicy() {
-  [ -e "$ROOTFS/dev/.omalauncher-wl-sepolicy" ] && return 0
-  WL_POLICY="allow untrusted_app tmpfs file { read write getattr map }; allow untrusted_app ksu fd use; allow untrusted_app ksu fifo_file { read write getattr }"
+  [ -e "$ROOTFS/dev/.omalauncher-wl-sepolicy-v2" ] && return 0
+  WL_POLICY_MIN="allow untrusted_app tmpfs file { read getattr map }; allow untrusted_app ksu fd use"
+  WL_POLICY_FALLBACK="allow untrusted_app tmpfs file { read write getattr map }; allow untrusted_app ksu fd use"
   KSUD_BIN=""
   for c in /data/adb/ksu/bin/ksud /data/adb/ksud; do
     if [ -x "$c" ]; then
@@ -505,15 +587,19 @@ ensure_wayland_sepolicy() {
     KSUD_BIN=$(command -v ksud 2>/dev/null || true)
   fi
   if [ -n "$KSUD_BIN" ] && [ -x "$KSUD_BIN" ]; then
-    "$KSUD_BIN" sepolicy patch "$WL_POLICY" >/dev/null 2>&1 && : >"$ROOTFS/dev/.omalauncher-wl-sepolicy" 2>/dev/null || true
+    ("$KSUD_BIN" sepolicy patch "$WL_POLICY_MIN" >/dev/null 2>&1 || "$KSUD_BIN" sepolicy patch "$WL_POLICY_FALLBACK" >/dev/null 2>&1) \
+      && : >"$ROOTFS/dev/.omalauncher-wl-sepolicy-v2" 2>/dev/null || true
   elif command -v magiskpolicy >/dev/null 2>&1; then
-    magiskpolicy --live \
-      "allow untrusted_app tmpfs file { read write getattr map }" \
-      "allow untrusted_app ksu fd use" \
-      "allow untrusted_app ksu fifo_file { read write getattr }" \
-      >/dev/null 2>&1 && : >"$ROOTFS/dev/.omalauncher-wl-sepolicy" 2>/dev/null || true
+    (
+      magiskpolicy --live \
+        "allow untrusted_app tmpfs file { read getattr map }" \
+        "allow untrusted_app ksu fd use" >/dev/null 2>&1 \
+      || magiskpolicy --live \
+        "allow untrusted_app tmpfs file { read write getattr map }" \
+        "allow untrusted_app ksu fd use" >/dev/null 2>&1
+    ) && : >"$ROOTFS/dev/.omalauncher-wl-sepolicy-v2" 2>/dev/null || true
   else
-    : >"$ROOTFS/dev/.omalauncher-wl-sepolicy" 2>/dev/null || true
+    : >"$ROOTFS/dev/.omalauncher-wl-sepolicy-v2" 2>/dev/null || true
   fi
 }
 
@@ -558,7 +644,7 @@ if [ ! -e "$ROOTFS/dev/.omalauncher-ctx-ready" ]; then
   ensure_selinux_mcs
 fi
 
-if [ ! -e "$ROOTFS/dev/.omalauncher-wl-sepolicy" ]; then
+if [ ! -e "$ROOTFS/dev/.omalauncher-wl-sepolicy-v2" ]; then
   ensure_wayland_sepolicy
 fi
 
@@ -579,21 +665,24 @@ if [ -z "$CHROOT_BIN" ] || [ ! -x "$CHROOT_BIN" ]; then
   exit 127
 fi
 
+ALARM_UID=961
+ALARM_GID=961
+
 ensure_guest_ids() {
   [ -d "$ROOTFS/etc" ] || return 0
   need_ids=0
-  grep -q ":x:${APP_GID}:" "$ROOTFS/etc/passwd" 2>/dev/null || need_ids=1
-  grep -q "^oma:" "$ROOTFS/etc/group" 2>/dev/null || need_ids=1
+  grep -q "^alarm:" "$ROOTFS/etc/passwd" 2>/dev/null || need_ids=1
+  grep -q "^alarm:" "$ROOTFS/etc/group" 2>/dev/null || need_ids=1
   grep -q ":3003:" "$ROOTFS/etc/group" 2>/dev/null || need_ids=1
   grep -q ":1023:" "$ROOTFS/etc/group" 2>/dev/null || need_ids=1
   [ "$need_ids" -eq 0 ] && return 0
 
   write_guest_ids() {
-    if ! grep -q ":x:${APP_GID}:" "$ROOTFS/etc/passwd" 2>/dev/null; then
-      printf 'oma:x:%s:%s::/root:/bin/bash\n' "$APP_GID" "$APP_GID" >>"$ROOTFS/etc/passwd" 2>/dev/null || true
+    if ! grep -q "^alarm:" "$ROOTFS/etc/passwd" 2>/dev/null; then
+      printf 'alarm:x:%s:%s::/home/alarm:/bin/bash\n' "$ALARM_UID" "$ALARM_GID" >>"$ROOTFS/etc/passwd" 2>/dev/null || true
     fi
-    if ! grep -q "^oma:" "$ROOTFS/etc/group" 2>/dev/null; then
-      printf 'oma:x:%s:\n' "$APP_GID" >>"$ROOTFS/etc/group" 2>/dev/null || true
+    if ! grep -q "^alarm:" "$ROOTFS/etc/group" 2>/dev/null; then
+      printf 'alarm:x:%s:\n' "$ALARM_GID" >>"$ROOTFS/etc/group" 2>/dev/null || true
     fi
     if ! grep -q ":3003:" "$ROOTFS/etc/group" 2>/dev/null; then
       printf 'aid_inet:x:3003:\n' >>"$ROOTFS/etc/group" 2>/dev/null || true
@@ -609,7 +698,8 @@ ensure_guest_ids() {
       write_guest_ids
     ) 9>>"$ROOTFS/etc/.oma-passwd.lock" 2>/dev/null || true
   else
-    passwd_lock="$TMP_DIR/.passwd.lock"
+    ensure_state_dir
+    passwd_lock="$STATE_DIR/.passwd.lock"
     li=0
     while ! mkdir "$passwd_lock" 2>/dev/null; do
       lpid=$(cat "$passwd_lock/pid" 2>/dev/null || true)
@@ -631,74 +721,93 @@ ensure_guest_ids() {
   fi
 }
 
+GUEST_HOME="/root"
 GUEST_XDG_RUNTIME_DIR="/run/user/0"
 USER_NAME="root"
-if [ "${OMALAUNCHER_DROP_UID:-0}" = "1" ]; then
-  if [ "${APP_GID:-0}" -le 0 ] 2>/dev/null || [ ! -x "$ROOTFS/usr/bin/setpriv" ]; then
+ALARM_GROUPS="961,3003,1023"
+if [ "${OMALAUNCHER_RUN_AS_ALARM:-0}" = "1" ]; then
+  if [ ! -x "$ROOTFS/usr/bin/setpriv" ]; then
     log_err "cannot drop uid for guest app"
     exit 1
   fi
-  USER_NAME="oma"
+  USER_NAME="alarm"
+  GUEST_HOME="/home/alarm"
   ensure_guest_ids
-  GUEST_XDG_RUNTIME_DIR="/run/user/$APP_GID"
-  OMA_RUN="$ROOTFS$GUEST_XDG_RUNTIME_DIR"
-  mkdir -p "$OMA_RUN" 2>/dev/null || true
-  chown "$APP_GID:$APP_GID" "$OMA_RUN" 2>/dev/null || true
-  chmod 700 "$OMA_RUN" 2>/dev/null || true
-  for s in "$ROOTFS"/run/user/0/wayland-* "$ROOTFS"/run/user/0/pipewire-* "$ROOTFS"/run/user/0/bus "$ROOTFS"/run/user/0/sway-ipc.*.sock; do
+  ensure_shared_config
+  if [ -r "$ROOTFS/etc/group" ]; then
+    wheel_gid=$(awk -F: '$1 == "wheel" { print $3; exit }' "$ROOTFS/etc/group" 2>/dev/null || true)
+    case "$wheel_gid" in
+      '' | *[!0-9]*) ;;
+      *) ALARM_GROUPS="$ALARM_GROUPS,$wheel_gid" ;;
+    esac
+  fi
+  GUEST_XDG_RUNTIME_DIR="/run/user/$ALARM_UID"
+  ALARM_RUN="$ROOTFS$GUEST_XDG_RUNTIME_DIR"
+  mkdir -p "$ALARM_RUN" "$ROOTFS/home/alarm/.config" "$ROOTFS/home/alarm/.local/share/pki" "$ROOTFS/home/alarm/.cache" "$ROOTFS/home/alarm/Downloads" 2>/dev/null || true
+  chown "$ALARM_UID:$ALARM_GID" "$ALARM_RUN" "$ROOTFS/home/alarm" "$ROOTFS/home/alarm/.config" "$ROOTFS/home/alarm/.local" "$ROOTFS/home/alarm/.local/share" "$ROOTFS/home/alarm/.local/share/pki" "$ROOTFS/home/alarm/.cache" "$ROOTFS/home/alarm/Downloads" 2>/dev/null || true
+  chmod 700 "$ALARM_RUN" 2>/dev/null || true
+  for s in "$ROOTFS"/run/user/0/wayland-* "$ROOTFS"/run/user/0/pipewire-* "$ROOTFS"/run/user/0/bus "$ROOTFS"/run/user/0/sway-ipc.*.sock "$ROOTFS"/run/user/0/phone.sock; do
     case "$s" in
       *.lock) continue ;;
     esac
     if [ -S "$s" ]; then
       s_base=${s##*/}
-      ln -sfn "/run/user/0/$s_base" "$OMA_RUN/$s_base" 2>/dev/null || true
-      chown -h "$APP_GID:$APP_GID" "$OMA_RUN/$s_base" 2>/dev/null || true
+      ln -sfn "/run/user/0/$s_base" "$ALARM_RUN/$s_base" 2>/dev/null || true
+      chown -h "$ALARM_UID:$ALARM_GID" "$ALARM_RUN/$s_base" 2>/dev/null || true
     fi
   done
   if [ -S "$ROOTFS/run/user/0/pulse/native" ]; then
-    mkdir -p "$OMA_RUN/pulse" 2>/dev/null || true
-    chown "$APP_GID:$APP_GID" "$OMA_RUN/pulse" 2>/dev/null || true
-    chmod 700 "$OMA_RUN/pulse" 2>/dev/null || true
-    ln -sfn /run/user/0/pulse/native "$OMA_RUN/pulse/native" 2>/dev/null || true
-    chown -h "$APP_GID:$APP_GID" "$OMA_RUN/pulse/native" 2>/dev/null || true
+    mkdir -p "$ALARM_RUN/pulse" 2>/dev/null || true
+    chown "$ALARM_UID:$ALARM_GID" "$ALARM_RUN/pulse" 2>/dev/null || true
+    chmod 700 "$ALARM_RUN/pulse" 2>/dev/null || true
+    ln -sfn /run/user/0/pulse/native "$ALARM_RUN/pulse/native" 2>/dev/null || true
+    chown -h "$ALARM_UID:$ALARM_GID" "$ALARM_RUN/pulse/native" 2>/dev/null || true
   fi
-  if [ ! -e "$ROOTFS/dev/.omalauncher-uid-fixed-v5" ]; then
+  if [ ! -e "$ROOTFS/dev/.omalauncher-uid-fixed-v6" ]; then
     ensure_chrome_sandbox
-    for rel in .mozilla .config/chromium .config/google-chrome .config/Code .config/BraveSoftware .config/vivaldi .local/share/pki .cache Downloads; do
-      target="$ROOTFS/root/$rel"
-      [ -e "$target" ] && find "$target" -user 0 -exec chown -h "$APP_GID:$APP_GID" {} + 2>/dev/null || true
-    done
-    for rel in .cache Downloads; do
-      target="$ROOTFS/root/$rel"
-      if [ -d "$target" ]; then
-        find "$target" -type d -exec chgrp "$APP_GID" {} + -exec chmod g+rws {} + 2>/dev/null || true
-        find "$target" -type f -exec chgrp "$APP_GID" {} + -exec chmod g+rw {} + 2>/dev/null || true
-      fi
+    chmod 700 "$ROOTFS/root" 2>/dev/null || true
+    for d in "$ROOTFS/home/alarm" "$ROOTFS/home/alarm/.config" "$ROOTFS/home/alarm/.local" "$ROOTFS/home/alarm/.local/share" "$ROOTFS/home/alarm/.local/share/pki" "$ROOTFS/home/alarm/.cache" "$ROOTFS/home/alarm/Downloads"; do
+      [ -e "$d" ] && find "$d" -user 0 -exec chown -h "$ALARM_UID:$ALARM_GID" {} + 2>/dev/null || true
     done
     if [ -x "$ROOTFS/usr/bin/setfacl" ]; then
       "$CHROOT_BIN" "$ROOTFS" /bin/sh -c '
-        gid=$1
-        for rel in .cache Downloads; do
-          d="/root/$rel"
+        auid=$1; agid=$2; appgid=$3
+        for d in /run/user /run/user/0 /run/user/0/pulse; do
+          [ -e "$d" ] && /usr/bin/setfacl -m "u:${auid}:x" "$d" 2>/dev/null || true
+        done
+        for s in /run/user/0/wayland-* /run/user/0/pipewire-* /run/user/0/bus /run/user/0/sway-ipc.*.sock /run/user/0/phone.sock /run/user/0/pulse/native; do
+          case "$s" in *.lock) continue ;; esac
+          [ -S "$s" ] && /usr/bin/setfacl -m "u:${auid}:rw" "$s" 2>/dev/null || true
+        done
+        d="/var/lib/omalauncher/config"
+        if [ -d "$d" ]; then
+          /usr/bin/setfacl -R -m "u:${auid}:rwX,g:${agid}:rwX" "$d" 2>/dev/null || true
+          find "$d" -type d -exec /usr/bin/setfacl -m "d:u:${auid}:rwX,d:g:${agid}:rwX" {} + 2>/dev/null || true
+          if [ "${appgid:-0}" -gt 0 ] 2>/dev/null; then
+            /usr/bin/setfacl -R -m "u:${appgid}:rwX,g:${appgid}:rwX" "$d" 2>/dev/null || true
+            find "$d" -type d -exec /usr/bin/setfacl -m "d:u:${appgid}:rwX,d:g:${appgid}:rwX" {} + 2>/dev/null || true
+          fi
+        fi
+        for d in /home/alarm/Downloads /home/alarm/.cache /home/alarm/.local/share/pki; do
           if [ -d "$d" ]; then
-            /usr/bin/setfacl -R -m "u:${gid}:rwX,g:${gid}:rwX" "$d" 2>/dev/null || true
-            find "$d" -type d -exec /usr/bin/setfacl -m "d:u:${gid}:rwX,d:g:${gid}:rwX" {} + 2>/dev/null || true
+            /usr/bin/setfacl -R -m "u:${auid}:rwX,g:${agid}:rwX" "$d" 2>/dev/null || true
+            find "$d" -type d -exec /usr/bin/setfacl -m "d:u:${auid}:rwX,d:g:${agid}:rwX" {} + 2>/dev/null || true
           fi
         done
-      ' _ "$APP_GID" 2>/dev/null || true
+      ' _ "$ALARM_UID" "$ALARM_GID" "$APP_GID" 2>/dev/null || true
     fi
-    : >"$ROOTFS/dev/.omalauncher-uid-fixed-v5" 2>/dev/null || true
+    : >"$ROOTFS/dev/.omalauncher-uid-fixed-v6" 2>/dev/null || true
   fi
 fi
 
 umask 0002
 set -- \
-  HOME="/root" \
+  HOME="$GUEST_HOME" \
   USER="$USER_NAME" \
   LANG="C.UTF-8" \
   TZ="${OMALAUNCHER_TZ:-UTC}" \
   TERM="xterm-256color" \
-  PATH="/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/root/.local/bin:/root/.local/share/mise/shims" \
+  PATH="/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:${GUEST_HOME}/.local/bin:${GUEST_HOME}/.local/share/mise/shims" \
   MISE_NPM_PACKAGE_MANAGER="npm" \
   DISABLE_AUTOUPDATER="1" \
   OPENCODE_DISABLE_AUTOUPDATE="1" \
@@ -739,11 +848,11 @@ TARGET_CTX=""
 if [ -r "$ROOTFS/dev/.omalauncher-ctx" ]; then
   read -r TARGET_CTX <"$ROOTFS/dev/.omalauncher-ctx" 2>/dev/null || true
 fi
-if [ "$USER_NAME" = "oma" ]; then
+if [ "$USER_NAME" = "alarm" ]; then
   if [ -n "$TARGET_CTX" ] && [ -x /system/bin/runcon ]; then
-    exec /system/bin/runcon "$TARGET_CTX" "$CHROOT_BIN" "$ROOTFS" /usr/bin/env -i "$@" /usr/bin/setpriv --reuid="$APP_GID" --regid="$APP_GID" --groups="$APP_GID,3003,1023" /bin/sh -c 'cd /root && exec /bin/sh -c "$1"' _ "$GUEST_SCRIPT"
+    exec /system/bin/runcon "$TARGET_CTX" "$CHROOT_BIN" "$ROOTFS" /usr/bin/env -i "$@" /usr/bin/setpriv --reuid="$ALARM_UID" --regid="$ALARM_GID" --groups="$ALARM_GROUPS" /bin/sh -c 'cd "$HOME" 2>/dev/null || cd /; exec /bin/sh -c "$1"' _ "$GUEST_SCRIPT"
   fi
-  exec "$CHROOT_BIN" "$ROOTFS" /usr/bin/env -i "$@" /usr/bin/setpriv --reuid="$APP_GID" --regid="$APP_GID" --groups="$APP_GID,3003,1023" /bin/sh -c 'cd /root && exec /bin/sh -c "$1"' _ "$GUEST_SCRIPT"
+  exec "$CHROOT_BIN" "$ROOTFS" /usr/bin/env -i "$@" /usr/bin/setpriv --reuid="$ALARM_UID" --regid="$ALARM_GID" --groups="$ALARM_GROUPS" /bin/sh -c 'cd "$HOME" 2>/dev/null || cd /; exec /bin/sh -c "$1"' _ "$GUEST_SCRIPT"
 fi
 if [ -n "$TARGET_CTX" ] && [ -x /system/bin/runcon ]; then
   exec /system/bin/runcon "$TARGET_CTX" "$CHROOT_BIN" "$ROOTFS" /usr/bin/env -i "$@" /bin/sh -c 'cd /root && exec /bin/sh -c "$1"' _ "$GUEST_SCRIPT"

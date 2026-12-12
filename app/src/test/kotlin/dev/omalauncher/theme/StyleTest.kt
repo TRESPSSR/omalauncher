@@ -231,4 +231,25 @@ class StyleTest {
     @Test fun aMigrationPerVersion() {
         assertEquals(StyleFile.VERSION - 1, StyleFile.MIGRATIONS.size)
     }
+
+    @Test fun linuxSecurityChoicesAndLegacyUserModeAliasWork() {
+        assertEquals("off", Style()[Style.LINUX_USER_MODE])
+        assertEquals("off", Style().effectiveUserMode())
+        assertEquals("confirm", Style()[Style.LINUX_HOST_BRIDGE_POLICY])
+
+        val legacy = StyleFile.decode(mapOf("terminal.user-mode" to true))
+        assertEquals(emptyList<String>(), legacy.problems)
+        assertEquals("terminals", legacy.style.effectiveUserMode())
+
+        val explicit = StyleFile.decode(mapOf("linux.user-mode" to "ALL", "linux.host-bridge-policy" to "root-only"))
+        assertEquals(emptyList<String>(), explicit.problems)
+        assertEquals("all", explicit.style[Style.LINUX_USER_MODE])
+        assertEquals("all", explicit.style.effectiveUserMode())
+        assertEquals("root-only", explicit.style[Style.LINUX_HOST_BRIDGE_POLICY])
+
+        val invalid = StyleFile.decode(mapOf("linux.user-mode" to "nobody", "linux.host-bridge-policy" to "yolo"))
+        assertEquals(2, invalid.problems.size)
+        assertEquals("off", invalid.style[Style.LINUX_USER_MODE])
+        assertEquals("confirm", invalid.style[Style.LINUX_HOST_BRIDGE_POLICY])
+    }
 }

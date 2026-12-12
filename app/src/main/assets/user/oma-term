@@ -51,6 +51,10 @@ if [ "$mode_flag" = "user" ]; then
   want_user=1
 elif [ "$mode_flag" = "root" ]; then
   want_user=0
+elif [ -r /run/user/0/linux-user-mode ]; then
+  case "$(cat /run/user/0/linux-user-mode 2>/dev/null || echo off)" in
+    terminals | all) want_user=1 ;;
+  esac
 elif [ "$(cat /run/user/0/terminal-user-mode 2>/dev/null || echo 0)" = "1" ]; then
   want_user=1
 fi
@@ -148,6 +152,29 @@ EOF
     touch "$ALARM_HOME/.omarchy-user-bashrc"
   fi
   chown -R "$ALARM_UID:$ALARM_GID" "$ALARM_HOME"
+  chmod 700 /root 2>/dev/null || true
+  mkdir -p /var/lib/omalauncher/config /root/.config "$ALARM_HOME/.config"
+  chown 0:"$ALARM_GID" /var/lib/omalauncher/config 2>/dev/null || true
+  chmod 2775 /var/lib/omalauncher/config 2>/dev/null || true
+  if [ -d /root/.config/omalauncher ] && [ ! -L /root/.config/omalauncher ]; then
+    for item in /root/.config/omalauncher/* /root/.config/omalauncher/.[!.]*; do
+      [ -e "$item" ] || continue
+      grep -Fq " $item " /proc/mounts 2>/dev/null && continue
+      base=${item##*/}
+      [ -e "/var/lib/omalauncher/config/$base" ] || cp -a "$item" "/var/lib/omalauncher/config/$base" 2>/dev/null || true
+    done
+    if ! grep -Fq " /root/.config/omalauncher/" /proc/mounts 2>/dev/null; then
+      rm -rf /root/.config/omalauncher
+      ln -sfn ../../var/lib/omalauncher/config /root/.config/omalauncher
+    fi
+  elif [ ! -L /root/.config/omalauncher ]; then
+    ln -sfn ../../var/lib/omalauncher/config /root/.config/omalauncher
+  fi
+  if [ ! -L "$ALARM_HOME/.config/omalauncher" ]; then
+    rm -rf "$ALARM_HOME/.config/omalauncher"
+    ln -sfn ../../../var/lib/omalauncher/config "$ALARM_HOME/.config/omalauncher"
+    chown -h "$ALARM_UID:$ALARM_GID" "$ALARM_HOME/.config/omalauncher"
+  fi
 }
 
 grant_user_acls() {
@@ -167,12 +194,17 @@ grant_user_acls() {
     fi
   done
 
+  if [ -d /var/lib/omalauncher/config ]; then
+    setfacl -R -m "u:${ALARM_UID}:rwX,g:${ALARM_GID}:rwX" /var/lib/omalauncher/config 2>/dev/null || true
+    find /var/lib/omalauncher/config -type d -exec setfacl -m "d:u:${ALARM_UID}:rwX,d:g:${ALARM_GID}:rwX" {} + 2>/dev/null || true
+  fi
+
   if [ -d /run/user/0/pulse ]; then
     setfacl -m "u:${ALARM_UID}:x" /run/user/0/pulse 2>/dev/null || true
     [ -S /run/user/0/pulse/native ] && setfacl -m "u:${ALARM_UID}:rw" /run/user/0/pulse/native 2>/dev/null || true
   fi
 
-  for s in /run/user/0/wayland-* /run/user/0/pipewire-* /run/user/0/bus /run/user/0/sway-ipc.*.sock; do
+  for s in /run/user/0/wayland-* /run/user/0/pipewire-* /run/user/0/bus /run/user/0/sway-ipc.*.sock /run/user/0/phone.sock; do
     case "$s" in
       *.lock) continue ;;
     esac
@@ -185,7 +217,7 @@ prepare_runtime_dir() {
   chown "$ALARM_UID:$ALARM_GID" "$ALARM_RUN"
   chmod 700 "$ALARM_RUN"
 
-  for s in /run/user/0/wayland-* /run/user/0/pipewire-* /run/user/0/bus /run/user/0/sway-ipc.*.sock; do
+  for s in /run/user/0/wayland-* /run/user/0/pipewire-* /run/user/0/bus /run/user/0/sway-ipc.*.sock /run/user/0/phone.sock; do
     case "$s" in
       *.lock) continue ;;
     esac

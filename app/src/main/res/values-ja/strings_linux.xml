@@ -228,4 +228,12 @@
     <string name="link_paused">一時停止中。再開するまで、どのデバイスもこのデバイスに接続できず、このデバイスも他のデバイスに従いません。</string>
     <string name="link_activity">アクティビティ</string>
     <string name="link_activity_none">まだありません</string>
+    <string name="linux_user_mode_off">ユーザーモード: オフ</string>
+    <string name="linux_user_mode_terminals">ユーザーモード: 端末</string>
+    <string name="linux_user_mode_all">ユーザーモード: すべて</string>
+    <string name="linux_host_bridge_confirm">ホスト連携: 確認</string>
+    <string name="linux_host_bridge_root_only">ホスト連携: rootのみ</string>
+    <string name="linux_host_bridge_open">ホスト連携: 許可</string>
+    <string name="host_bridge_confirm_title">Linuxからのホスト操作を許可しますか？</string>
+    <string name="host_bridge_confirm_allow">許可</string>
 </resources>

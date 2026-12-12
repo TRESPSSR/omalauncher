@@ -7,6 +7,7 @@
         <exclude domain="file" path="arch.old" />
         <exclude domain="file" path="snapshots" />
         <exclude domain="file" path="tmp-discarded" />
+        <exclude domain="file" path="chroot-state" />
         <exclude domain="file" path="enter_chroot.sh" />
         <exclude domain="file" path="tmp" />
         <exclude domain="file" path="xdg" />
@@ -29,6 +30,7 @@
         <exclude domain="file" path="arch.old" />
         <exclude domain="file" path="snapshots" />
         <exclude domain="file" path="tmp-discarded" />
+        <exclude domain="file" path="chroot-state" />
         <exclude domain="file" path="enter_chroot.sh" />
         <exclude domain="file" path="tmp" />
         <exclude domain="file" path="xdg" />

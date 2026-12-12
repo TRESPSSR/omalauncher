@@ -239,4 +239,12 @@
     <string name="link_paused">em pausa. nenhum dispositivo alcança este e este não segue nenhum até você retomar.</string>
     <string name="link_activity">atividade</string>
     <string name="link_activity_none">nada ainda</string>
+    <string name="linux_user_mode_off">modo utilizador: desligado</string>
+    <string name="linux_user_mode_terminals">modo utilizador: terminais</string>
+    <string name="linux_user_mode_all">modo utilizador: tudo</string>
+    <string name="linux_host_bridge_confirm">ponte host: confirmar</string>
+    <string name="linux_host_bridge_root_only">ponte host: só root</string>
+    <string name="linux_host_bridge_open">ponte host: aberto</string>
+    <string name="host_bridge_confirm_title">permitir ação do linux no dispositivo?</string>
+    <string name="host_bridge_confirm_allow">permitir</string>
 </resources>

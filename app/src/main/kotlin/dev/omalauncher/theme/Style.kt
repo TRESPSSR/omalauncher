@@ -82,6 +82,19 @@ sealed class Setting<T>(
             return v
         }
     }
+
+    class Choice(
+        key: String,
+        default: String,
+        val options: List<String>,
+        doc: String,
+    ) : Setting<String>(key, default, doc) {
+        override fun decode(value: Any): String {
+            val v = (value as? String)?.trim()?.lowercase()
+            require(v != null && v in options) { "takes one of ${options.joinToString(", ") { "\"$it\"" }}" }
+            return v
+        }
+    }
 }
 
 object ColorSpec {
@@ -119,6 +132,11 @@ class Style(
         setting: Setting<T>,
         value: T,
     ) = Style(values + (setting.key to value))
+
+    fun effectiveUserMode(): String {
+        val mode = this[LINUX_USER_MODE]
+        return if (mode == "off" && this[TERMINAL_USER_MODE]) "terminals" else mode
+    }
 
     fun <T, S : Setting<T>> with(
         settings: List<S>,
@@ -296,6 +314,8 @@ class Style(
         val DESKTOP_AUTO_START = Setting.Flag("desktop.auto-start", false, "Launch the Omarchy desktop automatically when an external HDMI display connects.")
         val DESKTOP_SCALE = Setting.Number("desktop.scale", 0.0, 0.0..3.0, "Scale for the HDMI desktop: 0 auto (1.25x on 1080p/1440p, 2x on 4K), or 1.0 to 3.0 (fractional supported).")
         val DESKTOP_MAX_TASKS = Setting.Count("desktop.max-tasks", 0, 0..20, "Maximum active desktop windows when KernelSU root is active: 0 keeps Android's default, 1 to 20 overrides persist.wm.debug.desktop_max_task_limit.")
+        val LINUX_USER_MODE = Setting.Choice("linux.user-mode", "off", listOf("off", "terminals", "all"), "Run Linux processes as unprivileged user alarm (uid 961) under KernelSU: \"off\" (root), \"terminals\" (interactive terminals only), or \"all\" (terminals and GUI apps).")
+        val LINUX_HOST_BRIDGE_POLICY = Setting.Choice("linux.host-bridge-policy", "confirm", listOf("confirm", "root-only", "open"), "Control privileged Android host actions (install, uninstall, forcestop, freeze, unfreeze, toggle, root diag) via omalauncher: \"confirm\" (uid 0 auto-allows under KSU, otherwise prompts on Android), \"root-only\" (KSU uid 0 only), or \"open\" (no prompt).")
     }
 
     @Immutable
@@ -332,7 +352,7 @@ object StyleFile {
         with(Style) {
             listOf(THEME, BACKGROUND, FONT, APP_TILES, RECENT_APPS, APP_ANIMATION, EMPTY_PAGE_LEFT, EMPTY_PAGE_RIGHT, PARALLAX, HOME_PAGE, COLUMNS, FORCE_SINGLE_PAGE, COVER_SCREEN, UNFOLDED_LAYOUT, UNFOLDED_COLUMNS, GAPS_IN, GAPS_OUT, TILE_OPACITY, TILE_FROST, TILE_BORDER_WIDTH, TILE_BORDER, TILE_BORDER_FOCUSED) +
                 listOf(SCREEN_GAPS_OUT, SCREEN_BORDER_WIDTH, KEYBAR_GAPS_OUT, KEYBAR_BORDER_WIDTH, MONOCHROME_ICONS, DRAWER_ICONS, ICON_PACK, ICON_SHAPE, ICON_SIZE, ICON_BACKDROP, ICON_GRAYSCALE, ICON_TINT, ICON_HOME_LABELS, ICON_DRAWER_LABELS, BAR_SEARCH_ACTIONS, BAR_POSITION, BAR_ORDER, BAR_HEIGHT, BAR_WIDTH, RECENTS_SIZE, RECENTS_WIDTH, DRAWER_KEYBOARD, CORNER_SCALE) +
-                listOf(STATUS_BAR_SHOWN) + STATUS_BAR.all + NAVIGATION_BAR.all + listOf(TERMINAL_BUILT_IN, TERMINAL_FONT, TERMINAL_TEXT, TERMINAL_SUGGESTIONS, TERMINAL_USER_MODE, KEYBOARD_BUTTON, SWIPE_UP, SWIPE_DOWN, DOUBLE_TAP, TWO_FINGER_UP, TWO_FINGER_DOWN, PINCH_IN, PINCH_OUT, SNAPSHOT_BEFORE_UPDATE, SNAPSHOT_KEEP, SNAPSHOT_HOME, AGENT_STATUS, DESKTOP_AUTO_START, DESKTOP_SCALE, DESKTOP_MAX_TASKS)
+                listOf(STATUS_BAR_SHOWN) + STATUS_BAR.all + NAVIGATION_BAR.all + listOf(TERMINAL_BUILT_IN, TERMINAL_FONT, TERMINAL_TEXT, TERMINAL_SUGGESTIONS, TERMINAL_USER_MODE, KEYBOARD_BUTTON, SWIPE_UP, SWIPE_DOWN, DOUBLE_TAP, TWO_FINGER_UP, TWO_FINGER_DOWN, PINCH_IN, PINCH_OUT, SNAPSHOT_BEFORE_UPDATE, SNAPSHOT_KEEP, SNAPSHOT_HOME, AGENT_STATUS, DESKTOP_AUTO_START, DESKTOP_SCALE, DESKTOP_MAX_TASKS, LINUX_USER_MODE, LINUX_HOST_BRIDGE_POLICY)
         }
 
     private val byKey = ALL.associateBy { it.key }

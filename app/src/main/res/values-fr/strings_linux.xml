@@ -238,4 +238,12 @@
     <string name="link_paused">en pause. aucun appareil n\'atteint celui-ci et il n\'en suit aucun tant que tu ne reprends pas.</string>
     <string name="link_activity">activité</string>
     <string name="link_activity_none">rien pour l\'instant</string>
+    <string name="linux_user_mode_off">mode utilisateur : non</string>
+    <string name="linux_user_mode_terminals">mode utilisateur : terminaux</string>
+    <string name="linux_user_mode_all">mode utilisateur : tout</string>
+    <string name="linux_host_bridge_confirm">pont hôte : confirmer</string>
+    <string name="linux_host_bridge_root_only">pont hôte : root seul</string>
+    <string name="linux_host_bridge_open">pont hôte : ouvert</string>
+    <string name="host_bridge_confirm_title">autoriser l\'action linux sur l\'hôte ?</string>
+    <string name="host_bridge_confirm_allow">autoriser</string>
 </resources>

@@ -6,16 +6,13 @@ if [ ! -d "$inbox" ]; then
   exit 0
 fi
 [ $# -ge 1 ] || exit 2
-id="${EPOCHREALTIME/[.,]/}-$$"
+token=$(head -c 16 /dev/urandom 2>/dev/null | od -An -tx1 2>/dev/null | tr -d ' \n' || true)
+id="${EPOCHREALTIME/[.,]/}-$$-${token:-$RANDOM$RANDOM}"
+id=${id:0:64}
 
 if [ "$1" = answer ]; then
-  if [ $# -ne 3 ] || { [ "$3" != allow ] && [ "$3" != deny ]; }; then
-    echo "usage: omalauncher-agent-status answer <request> allow|deny" >&2
-    exit 2
-  fi
-  printf 'answer\n%s\n%s\n' "$2" "$3" >"$inbox/$id.req"
-  chmod 666 "$inbox/$id.req" 2>/dev/null || true
-  exit 0
+  echo "omalauncher-agent-status: answers are only accepted from Android notifications" >&2
+  exit 2
 fi
 
 agent=$1
@@ -36,21 +33,28 @@ done
 
 wait=-
 [[ $payload =~ \"hook_event_name\"[[:space:]]*:[[:space:]]*\"PermissionRequest\" ]] && wait=wait
-if [ $wait = wait ]; then
-  fifo=$inbox/$id.fifo
-  mkfifo -m 666 "$fifo" 2>/dev/null && chmod 666 "$fifo" 2>/dev/null && exec 3<>"$fifo" || wait=-
-fi
+
+replies=${OMALAUNCHER_AGENT_REPLIES:-${inbox}-replies}
+ans="$replies/$id.ans"
 
 printf 'report\n%s\n%s\n%s\n%s' "$agent" "$pids" "$wait" "$payload" >"$inbox/$id.req"
-chmod 666 "$inbox/$id.req" 2>/dev/null || true
+chmod 644 "$inbox/$id.req" 2>/dev/null || true
 if [ $wait != wait ]; then
   [ "$agent" = agy ] && printf '{}\n'
   exit 0
 fi
 
-trap 'rm -f "$fifo"' EXIT
+enable -f /usr/lib/bash/sleep sleep 2>/dev/null || true
 answer=
-read -r -t 300 answer <&3
+waited=0
+while [ $waited -lt 1500 ]; do
+  if [ -r "$ans" ]; then
+    IFS= read -r answer <"$ans" 2>/dev/null || answer=
+    break
+  fi
+  sleep 0.2
+  waited=$((waited + 1))
+done
 case $answer in
   allow)
     printf '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}\n'

@@ -302,14 +302,53 @@ private fun KsuChrootRow(runtime: Runtime) {
             }
         }
         if (proot.ksuActive) {
-            val userMode = runtime.style.style[Style.TERMINAL_USER_MODE]
+            val userMode = runtime.style.style.effectiveUserMode()
+            val nextUserMode =
+                when (userMode) {
+                    "off" -> "terminals"
+                    "terminals" -> "all"
+                    else -> "off"
+                }
+            val userModeLabel =
+                when (userMode) {
+                    "terminals" -> R.string.linux_user_mode_terminals
+                    "all" -> R.string.linux_user_mode_all
+                    else -> R.string.linux_user_mode_off
+                }
+            val userModeColor = if (userMode == "off") Palette.muted else Palette.green
+            val bridgePolicy = runtime.style.style[Style.LINUX_HOST_BRIDGE_POLICY]
+            val nextBridgePolicy =
+                when (bridgePolicy) {
+                    "confirm" -> "root-only"
+                    "root-only" -> "open"
+                    else -> "confirm"
+                }
+            val bridgePolicyLabel =
+                when (bridgePolicy) {
+                    "root-only" -> R.string.linux_host_bridge_root_only
+                    "open" -> R.string.linux_host_bridge_open
+                    else -> R.string.linux_host_bridge_confirm
+                }
+            val bridgePolicyColor =
+                when (bridgePolicy) {
+                    "open" -> Palette.red
+                    "root-only" -> Palette.green
+                    else -> Palette.accent
+                }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 BracketAction(
-                    stringResource(if (userMode) R.string.linux_user_mode_on else R.string.linux_user_mode_off),
-                    if (userMode) Palette.green else Palette.muted,
+                    stringResource(userModeLabel),
+                    userModeColor,
                     Modifier.passesKeys(),
                 ) {
-                    runtime.style.update { it.with(Style.TERMINAL_USER_MODE, !userMode) }
+                    runtime.style.update { it.with(Style.LINUX_USER_MODE, nextUserMode).with(Style.TERMINAL_USER_MODE, false) }
+                }
+                BracketAction(
+                    stringResource(bridgePolicyLabel),
+                    bridgePolicyColor,
+                    Modifier.passesKeys(),
+                ) {
+                    runtime.style.update { it.with(Style.LINUX_HOST_BRIDGE_POLICY, nextBridgePolicy) }
                 }
             }
         }

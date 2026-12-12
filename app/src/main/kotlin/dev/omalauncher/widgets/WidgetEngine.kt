@@ -1141,11 +1141,12 @@ class WidgetEngine(
             - **Default & unrooted PRoot:** Every session runs as `root` (no password or `sudo` needed). Under PRoot,
               `terminal.user-mode` stays inactive and `/usr/local/bin/sudo` and `/usr/local/bin/oma-term` pass straight
               through to `/usr/bin/sudo` and `foot`.
-            - **Optional KernelSU user mode:** With `OMALAUNCHER_ROOT=ksu`, enabling `terminal.user-mode = true` in
-              ~/${StyleStore.GUEST_DIR}/${StyleStore.FILE} (or toggling `user mode` in Settings > Linux > KernelSU, which
-              syncs `/run/user/0/terminal-user-mode`) opens plain interactive phone terminals and Sway terminals
-              (`Mod+Return` / `Alt+Return` via `oma-term`) as unprivileged user `alarm` (`uid=961`, `/home/alarm`,
-              groups `wheel`, `aid_inet`, `aid_media_rw`), keeping `Mod+Shift+Return` / `Alt+Shift+Return` for root `foot`.
+            - **Optional KernelSU user mode (`linux.user-mode`):** With `OMALAUNCHER_ROOT=ksu`, setting `linux.user-mode = "terminals"` or `"all"` in
+              ~/${StyleStore.GUEST_DIR}/${StyleStore.FILE} (or cycling `user mode` in Settings > Linux > KernelSU, which
+              syncs `/run/user/0/linux-user-mode`) runs plain interactive phone/Sway terminals (`terminals`) and GUI apps (`all`)
+              as unprivileged user `alarm` (`uid=961`, `/home/alarm`, groups `wheel`, `aid_inet`, `aid_media_rw`). Shared launcher
+              config lives at `/var/lib/omalauncher/config` (symlinked at both `/root/.config/omalauncher` and `/home/alarm/.config/omalauncher`)
+              while `/root` remains `0700`. (`terminal.user-mode = true` aliases to `"terminals"`.)
               `uid=961` avoids Android's `uid=1000` (`AID_SYSTEM`).
             - **How `sudo` and `android-su` elevate on Android `nosuid`:** Because `/data` is mounted `nosuid`, `/usr/bin/sudo`
               cannot elevate from non-root `alarm`. Instead, `/usr/local/lib/oma-user/oma-elevated` listens on
@@ -1223,7 +1224,7 @@ class WidgetEngine(
             know while away, such as a long task being done; `omalauncher share <file>...` opens Android's share sheet for files, to send them on
             with an app the user picks. With KernelSU root enabled, `omalauncher root [diag]` reports root/chroot status and diagnostics,
             `android-su` runs commands or an interactive shell in Android's host root (`/data/adb`, `pm`, `cmd`, `am`, `settings`, `dumpsys`, `logcat`, `dmesg`),
-            `omalauncher install <apk>` installs an Android APK, `omalauncher uninstall <pkg>` removes a package,
+            `omalauncher install [--grant] <apk>` installs an Android APK (with `linux.host-bridge-policy` controlling confirmation/uid checks; `--grant` opts into `-g`), `omalauncher uninstall <pkg>` removes a package,
             `omalauncher forcestop <pkg>` stops an app, `omalauncher freeze <pkg>` / `omalauncher unfreeze <pkg>`
             disable or re-enable apps, and `omalauncher toggle <wifi|bluetooth|data|airplane|saver|nfc> [on|off]`
             switches phone radios and modes directly. `omalauncher desktop [start|stop|status|scale <val>]`

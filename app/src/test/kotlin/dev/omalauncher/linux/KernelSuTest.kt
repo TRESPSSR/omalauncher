@@ -173,4 +173,14 @@ class KernelSuTest {
     fun sessionBusLocalConfigAllowsAllUsers() {
         assertTrue(SessionBus.LOCAL_CONFIG.contains("<allow user=\"*\"/>"))
     }
+
+    @Test
+    fun pmInstallDefaultsWithoutAutoGrantAndSupportsExplicitGrant() {
+        val defScript = KernelSu.pmInstallScript("/tmp/app.apk", "/data/local/tmp/out.apk", grantPermissions = false)
+        assertTrue(defScript.contains("pm install -r '/data/local/tmp/out.apk'"))
+        assertFalse(defScript.contains(" -g "))
+
+        val grantScript = KernelSu.pmInstallScript("/tmp/app.apk", "/data/local/tmp/out.apk", grantPermissions = true)
+        assertTrue(grantScript.contains("pm install -r -g '/data/local/tmp/out.apk'"))
+    }
 }

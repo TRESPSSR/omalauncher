@@ -233,4 +233,12 @@
     <string name="link_paused">duraklatıldı. sen sürdürene kadar hiçbir cihaz buna ulaşamaz ve bu cihaz hiçbirini izlemez.</string>
     <string name="link_activity">etkinlik</string>
     <string name="link_activity_none">henüz yok</string>
+    <string name="linux_user_mode_off">kullanıcı modu: kapalı</string>
+    <string name="linux_user_mode_terminals">kullanıcı modu: terminaller</string>
+    <string name="linux_user_mode_all">kullanıcı modu: tümü</string>
+    <string name="linux_host_bridge_confirm">ana bilgisayar köprüsü: onayla</string>
+    <string name="linux_host_bridge_root_only">ana bilgisayar köprüsü: yalnız root</string>
+    <string name="linux_host_bridge_open">ana bilgisayar köprüsü: açık</string>
+    <string name="host_bridge_confirm_title">linux ana bilgisayar eylemine izin verilsin mi?</string>
+    <string name="host_bridge_confirm_allow">izin ver</string>
 </resources>

@@ -244,4 +244,12 @@
     <string name="link_paused">на паузе. ни одно устройство не достанет до этого, и оно ни за кем не следует, пока не возобновишь.</string>
     <string name="link_activity">активность</string>
     <string name="link_activity_none">пока ничего</string>
+    <string name="linux_user_mode_off">пользовательский режим: выкл</string>
+    <string name="linux_user_mode_terminals">пользовательский режим: терминалы</string>
+    <string name="linux_user_mode_all">пользовательский режим: всё</string>
+    <string name="linux_host_bridge_confirm">хост-мост: подтверждать</string>
+    <string name="linux_host_bridge_root_only">хост-мост: только root</string>
+    <string name="linux_host_bridge_open">хост-мост: открыт</string>
+    <string name="host_bridge_confirm_title">разрешить действие linux на хосте?</string>
+    <string name="host_bridge_confirm_allow">разрешить</string>
 </resources>

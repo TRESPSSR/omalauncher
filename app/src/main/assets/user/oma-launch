@@ -35,56 +35,95 @@ if [ "$cmd_base" = "foot" ]; then
   exec foot "$@"
 fi
 
-oma_uid="$(id -u oma 2>/dev/null || echo "")"
-case "$oma_uid" in
-  '' | *[!0-9]*)
-    echo "oma-launch: oma user unavailable" >&2
+user_mode=$(cat /run/user/0/linux-user-mode 2>/dev/null || echo off)
+if [ "${OMA_LAUNCH_USER:-}" = "root" ]; then
+  exec "$@"
+fi
+if [ "${OMA_LAUNCH_USER:-}" != "alarm" ] && [ "$user_mode" != "all" ]; then
+  exec "$@"
+fi
+
+if ! id -u alarm >/dev/null 2>&1 && [ -x /usr/local/bin/oma-term ]; then
+  /usr/local/bin/oma-term --ensure-user >/dev/null 2>&1 || true
+fi
+
+alarm_uid="$(id -u alarm 2>/dev/null || echo "")"
+alarm_gid="$(id -g alarm 2>/dev/null || echo "")"
+case "$alarm_uid:$alarm_gid" in
+  '' | :* | *: | *[!0-9:]*)
+    echo "oma-launch: alarm user unavailable" >&2
     exit 1
     ;;
 esac
-if [ "$oma_uid" -le 0 ]; then
-  echo "oma-launch: invalid oma uid ($oma_uid)" >&2
+if [ "$alarm_uid" -le 0 ] || [ "$alarm_gid" -le 0 ]; then
+  echo "oma-launch: invalid alarm uid/gid ($alarm_uid:$alarm_gid)" >&2
   exit 1
 fi
 
-oma_run="/run/user/$oma_uid"
-mkdir -p "$oma_run"
-chown "$oma_uid:$oma_uid" "$oma_run"
-chmod 700 "$oma_run"
-command -v setfacl >/dev/null 2>&1 && setfacl -b "$oma_run" 2>/dev/null || true
+alarm_run="/run/user/$alarm_uid"
+mkdir -p "$alarm_run"
+chown "$alarm_uid:$alarm_gid" "$alarm_run"
+chmod 700 "$alarm_run"
+command -v setfacl >/dev/null 2>&1 && setfacl -b "$alarm_run" 2>/dev/null || true
 
 wl_sock="${XDG_RUNTIME_DIR:-/run/user/0}/${WAYLAND_DISPLAY:-wayland-0}"
-if [ -S "$wl_sock" ] && [ "$(stat -c '%u' "$wl_sock" 2>/dev/null || echo "")" = "0" ]; then
-  (command -v setfacl >/dev/null 2>&1 && setfacl -m "u:${oma_uid}:rw" "$wl_sock" 2>/dev/null) || chmod a+rw "$wl_sock" 2>/dev/null || true
+if command -v setfacl >/dev/null 2>&1; then
+  for d in /run/user /run/user/0 /run/user/0/pulse; do
+    [ -e "$d" ] && setfacl -m "u:${alarm_uid}:x" "$d" 2>/dev/null || true
+  done
+  if [ -S "$wl_sock" ]; then
+    setfacl -m "u:${alarm_uid}:rw" "$wl_sock" 2>/dev/null || true
+  fi
+  for s in /run/user/0/wayland-* /run/user/0/pipewire-* /run/user/0/bus /run/user/0/sway-ipc.*.sock /run/user/0/phone.sock /run/user/0/pulse/native; do
+    case "$s" in
+      *.lock) continue ;;
+    esac
+    [ -S "$s" ] && setfacl -m "u:${alarm_uid}:rw" "$s" 2>/dev/null || true
+  done
+elif [ -S "$wl_sock" ] && [ "$(stat -c '%u' "$wl_sock" 2>/dev/null || echo "")" = "0" ]; then
+  chmod a+rw "$wl_sock" 2>/dev/null || true
 fi
 
-for s in /run/user/0/wayland-* /run/user/0/pipewire-* /run/user/0/bus /run/user/0/sway-ipc.*.sock; do
+for s in /run/user/0/wayland-* /run/user/0/pipewire-* /run/user/0/bus /run/user/0/sway-ipc.*.sock /run/user/0/phone.sock; do
   case "$s" in
     *.lock) continue ;;
   esac
   if [ -S "$s" ]; then
-    dst="$oma_run/$(basename "$s")"
+    dst="$alarm_run/$(basename "$s")"
     ln -sfn "$s" "$dst"
-    chown -h "$oma_uid:$oma_uid" "$dst" 2>/dev/null || true
+    chown -h "$alarm_uid:$alarm_gid" "$dst" 2>/dev/null || true
   fi
 done
 if [ -S "$wl_sock" ] && [ "${wl_sock#/run/user/0/}" = "$wl_sock" ]; then
-  dst="$oma_run/$(basename "$wl_sock")"
+  dst="$alarm_run/$(basename "$wl_sock")"
   ln -sfn "$wl_sock" "$dst"
-  chown -h "$oma_uid:$oma_uid" "$dst" 2>/dev/null || true
+  chown -h "$alarm_uid:$alarm_gid" "$dst" 2>/dev/null || true
 fi
 
 if [ -S /run/user/0/pulse/native ]; then
-  mkdir -p "$oma_run/pulse"
-  chown "$oma_uid:$oma_uid" "$oma_run/pulse"
-  chmod 700 "$oma_run/pulse"
-  ln -sfn /run/user/0/pulse/native "$oma_run/pulse/native"
-  chown -h "$oma_uid:$oma_uid" "$oma_run/pulse/native" 2>/dev/null || true
+  mkdir -p "$alarm_run/pulse"
+  chown "$alarm_uid:$alarm_gid" "$alarm_run/pulse"
+  chmod 700 "$alarm_run/pulse"
+  ln -sfn /run/user/0/pulse/native "$alarm_run/pulse/native"
+  chown -h "$alarm_uid:$alarm_gid" "$alarm_run/pulse/native" 2>/dev/null || true
 fi
 
-export HOME=/root
-export USER=oma
-export LOGNAME=oma
-export XDG_RUNTIME_DIR="$oma_run"
+groups_csv="$alarm_gid"
+wheel_gid="$(getent group wheel 2>/dev/null | cut -d: -f3 || true)"
+inet_gid="$(getent group aid_inet 2>/dev/null | cut -d: -f3 || true)"
+media_gid="$(getent group aid_media_rw 2>/dev/null | cut -d: -f3 || true)"
+[ -n "$wheel_gid" ] && groups_csv="$groups_csv,$wheel_gid"
+[ -n "$inet_gid" ] && groups_csv="$groups_csv,$inet_gid"
+[ -n "$media_gid" ] && groups_csv="$groups_csv,$media_gid"
 
-exec /usr/bin/setpriv --reuid="$oma_uid" --regid="$oma_uid" --groups="$oma_uid,3003,1023" -- "$@"
+export HOME=/home/alarm
+export USER=alarm
+export LOGNAME=alarm
+export XDG_RUNTIME_DIR="$alarm_run"
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/home/alarm/.local/bin:/home/alarm/.local/share/mise/shims"
+
+if [ "${PWD:-/root}" = "/root" ]; then
+  cd /home/alarm 2>/dev/null || true
+fi
+
+exec /usr/bin/setpriv --reuid="$alarm_uid" --regid="$alarm_gid" --groups="$groups_csv" -- "$@"

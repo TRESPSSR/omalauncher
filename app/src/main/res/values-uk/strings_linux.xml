@@ -243,4 +243,12 @@
     <string name="link_paused">на паузі. жоден пристрій не дістанеться до цього, і він ні за ким не стежить, доки не відновиш.</string>
     <string name="link_activity">активність</string>
     <string name="link_activity_none">поки нічого</string>
+    <string name="linux_user_mode_off">режим користувача: вимк</string>
+    <string name="linux_user_mode_terminals">режим користувача: термінали</string>
+    <string name="linux_user_mode_all">режим користувача: усе</string>
+    <string name="linux_host_bridge_confirm">міст хоста: підтверджувати</string>
+    <string name="linux_host_bridge_root_only">міст хоста: лише root</string>
+    <string name="linux_host_bridge_open">міст хоста: відкрито</string>
+    <string name="host_bridge_confirm_title">дозволити дію linux на хості?</string>
+    <string name="host_bridge_confirm_allow">дозволити</string>
 </resources>

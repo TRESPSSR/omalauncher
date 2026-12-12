@@ -420,7 +420,7 @@ class DesktopManager(
         lastError = null
         if (launchWindow) launchActivity(targetId)
         thread(name = "omarchy-desktop", isDaemon = true) {
-            runCatching { syncUserMode(style.style[Style.TERMINAL_USER_MODE]) }
+            runCatching { syncUserMode(style.style.effectiveUserMode()) }
             runCatching { ensureThemeRendered() }
             runCatching { writeSwayOutputConfig(swayScale) }
             val tail = ArrayDeque<String>()
@@ -728,10 +728,12 @@ class DesktopManager(
         )
     }
 
-    fun syncUserMode(enabled: Boolean) {
-        val active = enabled && proot.ksuActive
+    fun syncUserMode(mode: String) {
+        val active = proot.ksuActive && mode != "off"
+        val effective = if (proot.ksuActive) mode else "off"
         runCatching {
             proot.runtimeDir.mkdirs()
+            File(proot.runtimeDir, "linux-user-mode").writeText("$effective\n")
             File(proot.runtimeDir, "terminal-user-mode").writeText(if (active) "1\n" else "0\n")
         }
         if (active && isLinuxRunning()) {

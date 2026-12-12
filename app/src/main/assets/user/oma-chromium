@@ -112,11 +112,11 @@ def symlink_socket(src, dst, uid):
         pass
 
 
-def prepare_oma_runtime(oma_uid):
+def prepare_alarm_runtime(alarm_uid, alarm_gid):
     src_dir = "/run/user/0"
-    dst_dir = f"/run/user/{oma_uid}"
+    dst_dir = f"/run/user/{alarm_uid}"
     os.makedirs(dst_dir, mode=0o700, exist_ok=True)
-    os.chown(dst_dir, oma_uid, oma_uid)
+    os.chown(dst_dir, alarm_uid, alarm_gid)
     os.chmod(dst_dir, 0o700)
     subprocess.run(["setfacl", "-b", dst_dir], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -128,7 +128,7 @@ def prepare_oma_runtime(oma_uid):
         try:
             if os.stat(wl_sock).st_uid == 0:
                 res = subprocess.run(
-                    ["setfacl", "-m", f"u:{oma_uid}:rw", wl_sock],
+                    ["setfacl", "-m", f"u:{alarm_uid}:rw", wl_sock],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
@@ -137,22 +137,22 @@ def prepare_oma_runtime(oma_uid):
         except OSError:
             pass
 
-    for pattern in ("wayland-*", "pipewire-*", "bus", "sway-ipc.*.sock"):
+    for pattern in ("wayland-*", "pipewire-*", "bus", "sway-ipc.*.sock", "phone.sock"):
         for sock_path in glob.glob(os.path.join(src_dir, pattern)):
             if sock_path.endswith(".lock"):
                 continue
-            symlink_socket(sock_path, os.path.join(dst_dir, os.path.basename(sock_path)), oma_uid)
+            symlink_socket(sock_path, os.path.join(dst_dir, os.path.basename(sock_path)), alarm_uid)
 
     if is_socket(wl_sock) and not wl_sock.startswith(src_dir + "/"):
-        symlink_socket(wl_sock, os.path.join(dst_dir, os.path.basename(wl_sock)), oma_uid)
+        symlink_socket(wl_sock, os.path.join(dst_dir, os.path.basename(wl_sock)), alarm_uid)
 
     pulse_sock = os.path.join(src_dir, "pulse", "native")
     if is_socket(pulse_sock):
         pulse_dir = os.path.join(dst_dir, "pulse")
         os.makedirs(pulse_dir, mode=0o700, exist_ok=True)
-        os.chown(pulse_dir, oma_uid, oma_uid)
+        os.chown(pulse_dir, alarm_uid, alarm_gid)
         os.chmod(pulse_dir, 0o700)
-        symlink_socket(pulse_sock, os.path.join(pulse_dir, "native"), oma_uid)
+        symlink_socket(pulse_sock, os.path.join(pulse_dir, "native"), alarm_uid)
 
     return dst_dir
 
@@ -320,35 +320,57 @@ def has_usable_dev_shm(min_bytes=256 * 1024 * 1024):
     return (vfs.f_blocks * block_size) >= min_bytes
 
 
-def maybe_drop_to_oma(environ=None):
+def maybe_drop_to_alarm(environ=None):
     env = os.environ if environ is None else environ
     if env.get("OMALAUNCHER_ROOT") != "ksu":
         return
-    if os.geteuid() != 0 or env.get("HOME") != "/root":
+    if os.geteuid() != 0:
         return
     if env.get("OMA_CHROMIUM_NO_DROP") == "1":
+        return
+    try:
+        with open("/run/user/0/linux-user-mode", "r", encoding="utf-8") as fh:
+            mode = fh.read().strip()
+    except OSError:
+        mode = "off"
+    if mode != "all" and env.get("HOME") != "/root":
         return
     if not os.access("/usr/bin/setpriv", os.X_OK):
         return
     try:
-        pw = pwd.getpwnam("oma")
+        pw = pwd.getpwnam("alarm")
     except KeyError:
+        if os.access("/usr/local/bin/oma-term", os.X_OK):
+            subprocess.run(["/usr/local/bin/oma-term", "--ensure-user"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            pw = pwd.getpwnam("alarm")
+        except KeyError:
+            return
+    alarm_uid = pw.pw_uid
+    alarm_gid = pw.pw_gid
+    if alarm_uid <= 0 or alarm_gid <= 0:
         return
-    oma_uid = pw.pw_uid
-    if oma_uid <= 0:
-        return
-    dst_dir = prepare_oma_runtime(oma_uid)
+    dst_dir = prepare_alarm_runtime(alarm_uid, alarm_gid)
+    home_dir = pw.pw_dir or "/home/alarm"
+    groups = list(dict.fromkeys([*os.getgrouplist(pw.pw_name, alarm_gid), alarm_gid, 3003, 1023]))
+    groups_arg = ",".join(str(g) for g in groups)
+    env["HOME"] = home_dir
     env["XDG_RUNTIME_DIR"] = dst_dir
-    env["USER"] = "oma"
-    env["LOGNAME"] = "oma"
+    env["USER"] = pw.pw_name
+    env["LOGNAME"] = pw.pw_name
+    try:
+        if os.getcwd() == "/root" and os.path.isdir(home_dir):
+            os.chdir(home_dir)
+    except OSError:
+        pass
     self_path = os.path.abspath(__file__)
     os.execv(
         "/usr/bin/setpriv",
         [
             "/usr/bin/setpriv",
-            f"--reuid={oma_uid}",
-            f"--regid={oma_uid}",
-            f"--groups={oma_uid},3003,1023",
+            f"--reuid={alarm_uid}",
+            f"--regid={alarm_gid}",
+            f"--groups={groups_arg}",
             "--",
             self_path,
             *sys.argv[1:],
@@ -484,7 +506,7 @@ def main():
     if any(arg in ("--version", "-version") for arg in remaining):
         os.execv(real, [real, "--version"])
 
-    maybe_drop_to_oma()
+    maybe_drop_to_alarm()
 
     try:
         argv, env_updates = build_launch_plan(spec, real, remaining)

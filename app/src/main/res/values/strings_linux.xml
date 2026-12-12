@@ -201,6 +201,13 @@
     <string name="linux_desktop_open_apps">apps</string>
     <string name="linux_user_mode_on">user mode: on</string>
     <string name="linux_user_mode_off">user mode: off</string>
+    <string name="linux_user_mode_terminals">user mode: terminals</string>
+    <string name="linux_user_mode_all">user mode: all</string>
+    <string name="linux_host_bridge_confirm">host bridge: confirm</string>
+    <string name="linux_host_bridge_root_only">host bridge: root only</string>
+    <string name="linux_host_bridge_open">host bridge: open</string>
+    <string name="host_bridge_confirm_title">allow linux host action?</string>
+    <string name="host_bridge_confirm_allow">allow</string>
     <string name="shortcuts_group_omalauncher">Omalauncher</string>
     <string name="shortcut_spotlight">Spotlight search</string>
     <string name="shortcut_toggle_gboard">Toggle Gboard IME</string>
