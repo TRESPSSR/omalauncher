@@ -4,6 +4,7 @@
 #include <android/native_window_jni.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <stdint.h>
@@ -30,6 +31,7 @@ static inline int max_i(int a, int b) { return a > b ? a : b; }
 
 JNIEXPORT jint JNICALL FN(listen)(JNIEnv *env, jclass cls, jstring jpath) {
     const char *path = (*env)->GetStringUTFChars(env, jpath, NULL);
+    if (!path) return -ENOMEM;
     struct sockaddr_un addr = {.sun_family = AF_UNIX};
     size_t len = strlen(path);
     if (len >= sizeof(addr.sun_path)) {
@@ -59,9 +61,12 @@ JNIEXPORT jint JNICALL FN(accept)(JNIEnv *env, jclass cls, jint fd) {
 // Reads into the direct buffer at [off, capacity) and received fds into
 // fds[1..], fds[0] = fd count. Returns bytes read, 0 on EOF, -errno on failure.
 JNIEXPORT jint JNICALL FN(recv)(JNIEnv *env, jclass cls, jint fd, jobject jbuf, jint off, jintArray jfds) {
+    if (!jbuf || !jfds) return -EINVAL;
     uint8_t *buf = (*env)->GetDirectBufferAddress(env, jbuf);
     jlong cap = (*env)->GetDirectBufferCapacity(env, jbuf);
+    jsize fd_cap = (*env)->GetArrayLength(env, jfds);
     if (!buf || off < 0 || off >= cap) return -ENOBUFS;
+    if (fd_cap < 1) return -EINVAL;
     char cbuf[CMSG_SPACE(sizeof(int) * MAX_FDS)];
     struct iovec iov = {.iov_base = buf + off, .iov_len = (size_t) (cap - off)};
     struct msghdr msg = {.msg_iov = &iov, .msg_iovlen = 1, .msg_control = cbuf, .msg_controllen = sizeof(cbuf)};
@@ -70,13 +75,14 @@ JNIEXPORT jint JNICALL FN(recv)(JNIEnv *env, jclass cls, jint fd, jobject jbuf, 
     if (n < 0) return -errno;
 
     jint fds[MAX_FDS + 1];
+    int max_store = min_i(MAX_FDS, (int) fd_cap - 1);
     int count = 0;
     for (struct cmsghdr *c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
         if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
         int nfd = (int) ((c->cmsg_len - CMSG_LEN(0)) / sizeof(int));
         int *p = (int *) CMSG_DATA(c);
         for (int i = 0; i < nfd; i++) {
-            if (count < MAX_FDS) fds[1 + count++] = p[i];
+            if (n > 0 && count < max_store) fds[1 + count++] = p[i];
             else close(p[i]);
         }
     }
@@ -88,11 +94,15 @@ JNIEXPORT jint JNICALL FN(recv)(JNIEnv *env, jclass cls, jint fd, jobject jbuf, 
 // Sends len bytes of the direct buffer, attaching fds[0..nfds) to the first
 // chunk. Returns bytes sent or -errno.
 JNIEXPORT jint JNICALL FN(send)(JNIEnv *env, jclass cls, jint fd, jobject jbuf, jint len, jintArray jfds, jint nfds) {
+    if (!jbuf) return -EINVAL;
     uint8_t *buf = (*env)->GetDirectBufferAddress(env, jbuf);
-    if (!buf) return -EINVAL;
+    jlong cap = (*env)->GetDirectBufferCapacity(env, jbuf);
+    if (!buf || len < 0 || (jlong) len > cap || nfds < 0 || nfds > MAX_FDS) return -EINVAL;
     int fds[MAX_FDS];
-    if (nfds > MAX_FDS) return -EINVAL;
-    if (nfds > 0) (*env)->GetIntArrayRegion(env, jfds, 0, nfds, fds);
+    if (nfds > 0) {
+        if (!jfds || (*env)->GetArrayLength(env, jfds) < nfds) return -EINVAL;
+        (*env)->GetIntArrayRegion(env, jfds, 0, nfds, fds);
+    }
     int sent = 0;
     while (sent < len) {
         struct iovec iov = {.iov_base = buf + sent, .iov_len = (size_t) (len - sent)};
@@ -127,6 +137,7 @@ JNIEXPORT void JNICALL FN(shutdown)(JNIEnv *env, jclass cls, jint fd) {
 
 JNIEXPORT jint JNICALL FN(openReadOnly)(JNIEnv *env, jclass cls, jstring jpath) {
     const char *path = (*env)->GetStringUTFChars(env, jpath, NULL);
+    if (!path) return -ENOMEM;
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     (*env)->ReleaseStringUTFChars(env, jpath, path);
     return fd < 0 ? -errno : fd;
@@ -145,6 +156,7 @@ JNIEXPORT void JNICALL FN(munmap)(JNIEnv *env, jclass cls, jlong ptr, jint size)
 // A client may shrink its pool file under us: reads catch SIGBUS.
 static __thread sigjmp_buf *bus_jmp;
 static struct sigaction old_bus;
+static pthread_once_t bus_guard_once = PTHREAD_ONCE_INIT;
 
 static void on_sigbus(int sig, siginfo_t *info, void *ctx) {
     if (bus_jmp) siglongjmp(*bus_jmp, 1);
@@ -152,9 +164,13 @@ static void on_sigbus(int sig, siginfo_t *info, void *ctx) {
     raise(SIGBUS);
 }
 
-JNIEXPORT void JNICALL FN(installSigbusGuard)(JNIEnv *env, jclass cls) {
+static void install_sigbus_once(void) {
     struct sigaction sa = {.sa_sigaction = on_sigbus, .sa_flags = SA_SIGINFO | SA_ONSTACK};
     sigaction(SIGBUS, &sa, &old_bus);
+}
+
+JNIEXPORT void JNICALL FN(installSigbusGuard)(JNIEnv *env, jclass cls) {
+    pthread_once(&bus_guard_once, install_sigbus_once);
 }
 
 // RGBA with premultiplied alpha. Callers serialize access per store.
@@ -260,7 +276,10 @@ static inline uint32_t copy_native_row(uint32_t *restrict d, const uint32_t *res
 JNIEXPORT jint JNICALL FN(storeCopy)(JNIEnv *env, jclass cls, jlong shm, jint offset, jint stride, jint format,
                                      jlong store, jintArray jrects, jint count) {
     Store *st = (Store *) (intptr_t) store;
+    if (!st || !shm || !jrects || count < 0 || offset < 0 || stride <= 0) return -1;
+    if (count > 0 && (*env)->GetArrayLength(env, jrects) / 4 < count) return -1;
     jint *rects = (*env)->GetIntArrayElements(env, jrects, NULL);
+    if (!rects) return -1;
     const uint8_t *src = (const uint8_t *) (intptr_t) shm + offset;
     uint32_t ufmt = (uint32_t) format;
     int native_fmt = ufmt == WL_FMT_ABGR8888 || ufmt == WL_FMT_XBGR8888;
@@ -314,6 +333,10 @@ JNIEXPORT jlong JNICALL FN(windowCreate)(JNIEnv *env, jclass cls, jobject surfac
         return 0;
     }
     Window *win = calloc(1, sizeof(Window));
+    if (!win) {
+        ANativeWindow_release(w);
+        return 0;
+    }
     win->window = w;
     win->translucent = translucent;
     return (jlong) (intptr_t) win;
@@ -331,7 +354,7 @@ JNIEXPORT void JNICALL FN(windowRelease)(JNIEnv *env, jclass cls, jlong ptr) {
 // is, or 0 if the lock failed. Nothing may be drawn before windowClear.
 JNIEXPORT jlong JNICALL FN(windowBegin)(JNIEnv *env, jclass cls, jlong ptr) {
     Window *win = (Window *) (intptr_t) ptr;
-    if (ANativeWindow_lock(win->window, &win->buf, NULL) != 0) return 0;
+    if (!win || ANativeWindow_lock(win->window, &win->buf, NULL) != 0) return 0;
     win->locked = 1;
     win->dirty = (ARect) {0, 0, 0, 0};
     return (jlong) (intptr_t) win->buf.bits;
@@ -343,7 +366,7 @@ JNIEXPORT jlong JNICALL FN(windowBegin)(JNIEnv *env, jclass cls, jlong ptr) {
 // transparent is the one case it can't tell.)
 JNIEXPORT jlong JNICALL FN(windowCanary)(JNIEnv *env, jclass cls, jlong ptr) {
     Window *win = (Window *) (intptr_t) ptr;
-    if (!win->locked) return 0;
+    if (!win || !win->locked) return 0;
     const ANativeWindow_Buffer *b = &win->buf;
     uint64_t h = 0xcbf29ce484222325ull;
     const uint32_t geometry[] = {(uint32_t) b->width, (uint32_t) b->height, (uint32_t) b->stride, (uint32_t) b->format};
@@ -358,7 +381,7 @@ JNIEXPORT jlong JNICALL FN(windowCanary)(JNIEnv *env, jclass cls, jlong ptr) {
 
 JNIEXPORT void JNICALL FN(windowClip)(JNIEnv *env, jclass cls, jlong ptr, jintArray jrect) {
     Window *win = (Window *) (intptr_t) ptr;
-    if (!win->locked) return;
+    if (!win || !win->locked || !jrect) return;
     jint d[4];
     (*env)->GetIntArrayRegion(env, jrect, 0, 4, d);
     win->dirty = (ARect) {.left = max_i(d[0], 0), .top = max_i(d[1], 0), .right = min_i(d[2], win->buf.width), .bottom = min_i(d[3], win->buf.height)};
@@ -368,7 +391,7 @@ JNIEXPORT void JNICALL FN(windowClip)(JNIEnv *env, jclass cls, jlong ptr, jintAr
 // window keeps.
 JNIEXPORT void JNICALL FN(windowClear)(JNIEnv *env, jclass cls, jlong ptr, jintArray jrect, jint background) {
     Window *win = (Window *) (intptr_t) ptr;
-    if (!win->locked) return;
+    if (!win || !win->locked || !jrect) return;
     jint d[4];
     (*env)->GetIntArrayRegion(env, jrect, 0, 4, d);
     ARect r = {.left = max_i(d[0], 0), .top = max_i(d[1], 0), .right = min_i(d[2], win->buf.width), .bottom = min_i(d[3], win->buf.height)};
@@ -393,7 +416,7 @@ JNIEXPORT void JNICALL FN(windowBlit)(JNIEnv *env, jclass cls, jlong ptr, jlong 
                                       jboolean opaque) {
     Window *win = (Window *) (intptr_t) ptr;
     Store *st = (Store *) (intptr_t) store;
-    if (!win->locked || !st || dw <= 0 || dh <= 0) return;
+    if (!win || !win->locked || !st || dw <= 0 || dh <= 0) return;
     int x0 = max_i(dx, win->dirty.left), y0 = max_i(dy, win->dirty.top);
     int x1 = min_i(dx + dw, win->dirty.right), y1 = min_i(dy + dh, win->dirty.bottom);
     if (x0 >= x1 || y0 >= y1) return;
@@ -442,7 +465,7 @@ JNIEXPORT void JNICALL FN(windowBlit)(JNIEnv *env, jclass cls, jlong ptr, jlong 
 
 JNIEXPORT void JNICALL FN(windowEnd)(JNIEnv *env, jclass cls, jlong ptr) {
     Window *win = (Window *) (intptr_t) ptr;
-    if (!win->locked) return;
+    if (!win || !win->locked) return;
     win->locked = 0;
     ANativeWindow_unlockAndPost(win->window);
 }

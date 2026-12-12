@@ -17,6 +17,15 @@ class SnapshotPlanTest {
     @Test fun excludesAndPruningWork() {
         assertFalse("root/*" in SnapshotPlan.excludes(includeHome = true))
         assertTrue("root/*" in SnapshotPlan.excludes(includeHome = false))
+        assertTrue("home/*/.cache/*" in SnapshotPlan.excludes(includeHome = true))
+        assertTrue(SnapshotPlan.isValidId("20261205-120000"))
+        assertTrue(SnapshotPlan.isValidId("snap_1.0-ok"))
+        assertFalse(SnapshotPlan.isValidId(""))
+        assertFalse(SnapshotPlan.isValidId("."))
+        assertFalse(SnapshotPlan.isValidId(".."))
+        assertFalse(SnapshotPlan.isValidId("../arch"))
+        assertFalse(SnapshotPlan.isValidId("a/b"))
+        assertFalse(SnapshotPlan.isValidId("snap 1"))
         val snaps =
             listOf(
                 SnapshotMeta("a", 1L, SnapshotReason.Update, false, "a.tar.gz", 1L),

@@ -15,13 +15,41 @@ import struct
 import subprocess
 import sys
 import termios
-import threading
+import time
 
 RUN_DIR = "/run/oma-elevate"
 SOCK_PATH = os.path.join(RUN_DIR, "sock")
 PID_PATH = os.path.join(RUN_DIR, "pid")
 MAX_HEADER_BYTES = 1024 * 1024
+MAX_PTY_FRAME_BYTES = 1024 * 1024
+MAX_PIPED_FRAME_BYTES = 1024
+MAX_IN_BUF_BYTES = 2 * 1024 * 1024
+MAX_OUT_BUF_BYTES = 4 * 1024 * 1024
+MAX_PTY_WRITE_BUF_BYTES = 2 * 1024 * 1024
+MAX_SCM_FDS = 8
+HEADER_TIMEOUT_SEC = 10.0
 ALLOWED_SIGNALS = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT}
+FORBIDDEN_PACMAN_LONG = {
+    "--config",
+    "--hookdir",
+    "--root",
+    "--sysroot",
+    "--dbpath",
+    "--cachedir",
+    "--gpgdir",
+    "--logfile",
+    "--arch",
+}
+FORBIDDEN_PACMAN_SHORT = {"r", "b"}
+PACMAN_VALUE_LONG = {
+    "--overwrite",
+    "--ignore",
+    "--ignoregroup",
+    "--assume-installed",
+    "--color",
+    "--print-format",
+}
+BUILDER_HOME_PREFIX = "/home/builder/"
 STRIP_ENV_KEYS = {
     "LD_PRELOAD",
     "LD_LIBRARY_PATH",
@@ -146,59 +174,6 @@ def build_target_env(client_env, target_pw, caller_pw, preserve_env, preserve_ke
     return env
 
 
-def recv_header_and_fds(conn):
-    fds = []
-    cmsg_space = socket.CMSG_SPACE(4 * array.array("i").itemsize)
-    buf = bytearray()
-    while len(buf) < 4:
-        chunk, ancdata, _, _ = conn.recvmsg(4096, cmsg_space)
-        for level, ctype, data in ancdata:
-            if level == socket.SOL_SOCKET and ctype == socket.SCM_RIGHTS:
-                arr = array.array("i")
-                arr.frombytes(data[: len(data) - (len(data) % arr.itemsize)])
-                fds.extend(arr)
-        if not chunk:
-            return None, fds
-        buf.extend(chunk)
-    hdr_len = struct.unpack("<I", buf[:4])[0]
-    if hdr_len == 0 or hdr_len > MAX_HEADER_BYTES:
-        return None, fds
-    while len(buf) < 4 + hdr_len:
-        chunk = conn.recv(min(65536, 4 + hdr_len - len(buf)))
-        if not chunk:
-            return None, fds
-        buf.extend(chunk)
-    try:
-        header = json.loads(bytes(buf[4 : 4 + hdr_len]).decode("utf-8"))
-    except Exception:
-        return None, fds
-    if not isinstance(header, dict):
-        return None, fds
-    return header, fds
-
-
-def send_json(conn, obj):
-    raw = json.dumps(obj).encode("utf-8")
-    conn.sendall(struct.pack("<I", len(raw)) + raw)
-
-
-def send_frame(conn, tag, payload):
-    conn.sendall(tag + struct.pack("<I", len(payload)) + payload)
-
-
-def recv_exact(conn, n):
-    buf = bytearray()
-    while len(buf) < n:
-        try:
-            chunk = conn.recv(n - len(buf))
-        except InterruptedError:
-            continue
-        if not chunk:
-            return None
-        buf.extend(chunk)
-    return bytes(buf)
-
-
 def close_fds(fds):
     for fd in fds:
         try:
@@ -207,405 +182,647 @@ def close_fds(fds):
             pass
 
 
+def parse_winsize_dims(header):
+    try:
+        rows = int(header.get("rows") or 24)
+    except (ValueError, TypeError, OverflowError):
+        rows = 24
+    try:
+        cols = int(header.get("cols") or 80)
+    except (ValueError, TypeError, OverflowError):
+        cols = 80
+    return max(1, min(65535, rows)), max(1, min(65535, cols))
+
+
 def set_winsize(fd, rows, cols):
     if rows <= 0 or cols <= 0:
         return
     try:
-        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-    except OSError:
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", max(1, min(65535, rows)), max(1, min(65535, cols)), 0, 0))
+    except (OSError, struct.error, ValueError, TypeError):
         pass
-
-
-def make_preexec(target_uid, target_gid, target_user, slave_fd=None):
-    def _preexec():
-        if slave_fd is not None:
-            os.setsid()
-            fcntl.ioctl(slave_fd, termios.TIOCSCTTY, 0)
-            os.dup2(slave_fd, 0)
-            os.dup2(slave_fd, 1)
-            os.dup2(slave_fd, 2)
-            if slave_fd > 2:
-                os.close(slave_fd)
-        if target_uid != 0 or target_gid != 0:
-            os.initgroups(target_user, target_gid)
-            os.setgid(target_gid)
-            os.setuid(target_uid)
-
-    return _preexec
 
 
 def wait_pid(pid):
     try:
-        _, status = os.waitpid(pid, os.WNOHANG)
+        done_pid, status = os.waitpid(pid, os.WNOHANG)
     except ChildProcessError:
         return 0
-    if _ == 0:
+    if done_pid == 0:
         return None
     return os.waitstatus_to_exitcode(status)
 
 
-def relay_pty(conn, master_fd, proc):
-    sel = selectors.DefaultSelector()
-    os.set_blocking(master_fd, False)
-    sel.register(master_fd, selectors.EVENT_READ, data="master")
-    sel.register(conn, selectors.EVENT_READ, data="conn")
+def validate_builder_pacman_args(args, cwd):
+    is_upgrade = False
+    after_dash = False
+    expect_value = False
+    targets = []
+    for arg in args:
+        if expect_value:
+            expect_value = False
+            continue
+        if after_dash:
+            targets.append(arg)
+            continue
+        if arg == "--":
+            after_dash = True
+            continue
+        if arg.startswith("--"):
+            flag = arg.split("=", 1)[0]
+            if flag in FORBIDDEN_PACMAN_LONG:
+                return f"pacman: option '{flag}' is not permitted for builder"
+            if flag == "--upgrade":
+                is_upgrade = True
+            elif flag in PACMAN_VALUE_LONG and "=" not in arg:
+                expect_value = True
+            continue
+        if arg.startswith("-") and len(arg) > 1:
+            for ch in arg[1:]:
+                if ch in FORBIDDEN_PACMAN_SHORT:
+                    return f"pacman: option '-{ch}' is not permitted for builder"
+                if ch == "U":
+                    is_upgrade = True
+            continue
+        targets.append(arg)
 
-    pidfd = -1
-    if hasattr(os, "pidfd_open"):
+    if is_upgrade:
+        if not targets:
+            return "pacman: -U requires a local package path under /home/builder"
+        base_cwd = cwd or "/home/builder"
+        for target in targets:
+            if "://" in target:
+                return "pacman: remote -U targets are not permitted for builder"
+            cand = target if os.path.isabs(target) else os.path.join(base_cwd, target)
+            real_path = os.path.realpath(cand)
+            if not real_path.startswith(BUILDER_HOME_PREFIX):
+                return f"pacman: -U target outside /home/builder is not permitted: {target}"
+    return None
+
+
+def resolve_request(caller_pw, header):
+    op = header.get("op")
+    is_builder = caller_pw.pw_name == "builder"
+    if op == "android-su":
+        if is_builder:
+            return None, "android-su: not permitted for builder"
+        target_pw = pwd.getpwuid(0)
+        target_gid = 0
+        raw_args = [str(x) for x in (header.get("argv") or [])]
+        exec_argv = ["/usr/local/bin/android-su", *raw_args]
+        env = build_target_env(
+            header.get("env"),
+            target_pw,
+            caller_pw,
+            preserve_env=False,
+            preserve_keys=(),
+            set_home=True,
+            login=False,
+            cmd_argv=exec_argv,
+        )
+        return (target_pw, target_gid, exec_argv, env, "/"), None
+
+    if op == "sudo":
+        target_user = str(header.get("user") or "root")
         try:
-            pidfd = os.pidfd_open(proc.pid)
-            sel.register(pidfd, selectors.EVENT_READ, data="pidfd")
-        except OSError:
-            pidfd = -1
-
-    in_buf = bytearray()
-    exit_code = None
-    master_open = True
-    conn_open = True
-    try:
-        while exit_code is None:
-            timeout = 1.0 if pidfd >= 0 else 0.05
-            events = sel.select(timeout)
-            if not events and pidfd < 0:
-                rc = wait_pid(proc.pid)
-                if rc is not None:
-                    exit_code = rc
-                    break
-            for key, _ in events:
-                if key.data == "master":
-                    while True:
-                        try:
-                            chunk = os.read(master_fd, 16384)
-                        except BlockingIOError:
-                            break
-                        except OSError:
-                            chunk = b""
-                        if not chunk:
-                            master_open = False
-                            try:
-                                sel.unregister(master_fd)
-                            except Exception:
-                                pass
-                            break
-                        if conn_open:
-                            try:
-                                send_frame(conn, b"D", chunk)
-                            except OSError:
-                                conn_open = False
-                elif key.data == "conn":
-                    try:
-                        chunk = conn.recv(16384)
-                    except OSError:
-                        chunk = b""
-                    if not chunk:
-                        conn_open = False
-                        try:
-                            sel.unregister(conn)
-                        except Exception:
-                            pass
-                        try:
-                            os.killpg(proc.pid, signal.SIGHUP)
-                        except OSError:
-                            pass
-                        continue
-                    in_buf.extend(chunk)
-                    while len(in_buf) >= 5:
-                        tag = bytes(in_buf[:1])
-                        plen = struct.unpack_from("<I", in_buf, 1)[0]
-                        if plen > MAX_HEADER_BYTES:
-                            conn_open = False
-                            break
-                        if len(in_buf) < 5 + plen:
-                            break
-                        payload = bytes(in_buf[5 : 5 + plen])
-                        del in_buf[: 5 + plen]
-                        if tag == b"D" and master_open:
-                            mv = memoryview(payload)
-                            off = 0
-                            while off < len(mv):
-                                try:
-                                    n = os.write(master_fd, mv[off:])
-                                    off += n
-                                except BlockingIOError:
-                                    break
-                                except OSError:
-                                    break
-                        elif tag == b"W" and len(payload) == 4 and master_open:
-                            rows, cols = struct.unpack("<HH", payload)
-                            set_winsize(master_fd, rows, cols)
-                        elif tag == b"S" and len(payload) == 4:
-                            sig = struct.unpack("<i", payload)[0]
-                            if sig in ALLOWED_SIGNALS:
-                                try:
-                                    os.killpg(proc.pid, sig)
-                                except OSError:
-                                    pass
-                elif key.data == "pidfd":
-                    rc = wait_pid(proc.pid)
-                    if rc is not None:
-                        exit_code = rc
-            if exit_code is None:
-                rc = wait_pid(proc.pid)
-                if rc is not None:
-                    exit_code = rc
-
-        if master_open and conn_open:
-            while True:
-                try:
-                    chunk = os.read(master_fd, 16384)
-                except BlockingIOError:
-                    break
-                except OSError:
-                    break
-                if not chunk:
-                    break
-                try:
-                    send_frame(conn, b"D", chunk)
-                except OSError:
-                    break
-        if conn_open:
+            target_pw = pwd.getpwnam(target_user)
+        except KeyError:
+            return None, f"sudo: unknown user {target_user}"
+        group_name = header.get("group")
+        if group_name:
             try:
-                send_frame(conn, b"E", struct.pack("<i", exit_code if exit_code is not None else 1))
-            except OSError:
-                pass
-    finally:
-        sel.close()
-        if pidfd >= 0:
-            try:
-                os.close(pidfd)
-            except OSError:
-                pass
+                target_gid = grp.getgrnam(str(group_name)).gr_gid
+            except KeyError:
+                return None, f"sudo: unknown group {group_name}"
+        else:
+            target_gid = target_pw.pw_gid
+
+        login = bool(header.get("login"))
+        shell_flag = bool(header.get("shell"))
+        preserve_env = bool(header.get("preserve_env"))
+        preserve_keys = tuple(str(x) for x in (header.get("preserve_keys") or []))
+        set_home = bool(header.get("set_home"))
+        req_argv = [str(x) for x in (header.get("argv") or [])]
+
+        if is_builder:
+            if target_pw.pw_uid != 0 or target_gid != 0:
+                return None, "sudo: builder may only target root"
+            if login or shell_flag or not req_argv:
+                return None, "sudo: interactive shells are not permitted for builder"
+            preserve_env = False
+            preserve_keys = ()
+            set_home = True
+
+        target_shell = target_pw.pw_shell or "/bin/bash"
+        if not os.path.exists(target_shell):
+            target_shell = "/bin/bash"
+
+        env = build_target_env(
+            header.get("env"),
+            target_pw,
+            caller_pw,
+            preserve_env=preserve_env,
+            preserve_keys=preserve_keys,
+            set_home=set_home,
+            login=login,
+            cmd_argv=req_argv or [target_shell],
+        )
+        if login:
+            exec_argv = [target_shell, "-l"] if not req_argv else [target_shell, "-l", "-c", shlex.join(req_argv)]
+            cwd = env["HOME"]
+        elif shell_flag:
+            exec_argv = [target_shell] if not req_argv else [target_shell, "-c", shlex.join(req_argv)]
+            cwd = str(header.get("cwd") or env["HOME"])
+        else:
+            if not req_argv:
+                return None, "sudo: missing command"
+            prog = req_argv[0]
+            resolved = prog if "/" in prog else shutil.which(prog, path=env["PATH"])
+            if not resolved or not os.path.exists(resolved):
+                return None, f"sudo: {prog}: command not found"
+            if is_builder:
+                if os.path.realpath(resolved) != "/usr/bin/pacman":
+                    return None, f"sudo: {prog}: command not permitted for builder"
+                req_cwd = str(header.get("cwd") or "/home/builder")
+                err = validate_builder_pacman_args(req_argv[1:], req_cwd)
+                if err:
+                    return None, err
+            exec_argv = [resolved, *req_argv[1:]]
+            cwd = str(header.get("cwd") or "/")
+        if not os.path.isdir(cwd):
+            cwd = "/"
+        return (target_pw, target_gid, exec_argv, env, cwd), None
+
+    return None, "unsupported operation"
 
 
-def relay_piped(conn, proc):
-    sel = selectors.DefaultSelector()
-    sel.register(conn, selectors.EVENT_READ, data="conn")
-    pidfd = -1
-    if hasattr(os, "pidfd_open"):
+class ClientSession:
+    def __init__(self, conn, caller_pw):
+        self.conn = conn
+        self.caller_pw = caller_pw
+        self.created_at = time.monotonic()
+        self.state = "READING_HEADER"
+        self.header_len = None
+        self.in_buf = bytearray()
+        self.conn_write_buf = bytearray()
+        self.pty_write_buf = bytearray()
+        self.fds = []
+        self.use_tty = False
+        self.proc = None
+        self.master_fd = -1
+        self.pidfd = -1
+        self.conn_open = True
+        self.master_open = False
+        self.master_paused = False
+        self.closing_after_flush = False
+        self.closed = False
+
+    def queue_json(self, obj):
+        raw = json.dumps(obj).encode("utf-8")
+        self.conn_write_buf.extend(struct.pack("<I", len(raw)) + raw)
+
+    def queue_frame(self, tag, payload):
+        self.conn_write_buf.extend(tag + struct.pack("<I", len(payload)) + payload)
+
+    def _update_conn_sel(self, sel):
+        if self.closed or not self.conn_open:
+            return
+        events = selectors.EVENT_READ
+        if self.conn_write_buf:
+            events |= selectors.EVENT_WRITE
         try:
-            pidfd = os.pidfd_open(proc.pid)
-            sel.register(pidfd, selectors.EVENT_READ, data="pidfd")
-        except OSError:
-            pidfd = -1
-    in_buf = bytearray()
-    exit_code = None
-    try:
-        while exit_code is None:
-            timeout = 1.0 if pidfd >= 0 else 0.05
-            events = sel.select(timeout)
-            if not events and pidfd < 0:
-                rc = wait_pid(proc.pid)
-                if rc is not None:
-                    exit_code = rc
-                    break
-            for key, _ in events:
-                if key.data == "conn":
-                    try:
-                        chunk = conn.recv(4096)
-                    except OSError:
-                        chunk = b""
-                    if not chunk:
-                        try:
-                            sel.unregister(conn)
-                        except Exception:
-                            pass
-                        try:
-                            proc.send_signal(signal.SIGHUP)
-                        except OSError:
-                            pass
-                        continue
-                    in_buf.extend(chunk)
-                    while len(in_buf) >= 5:
-                        tag = bytes(in_buf[:1])
-                        plen = struct.unpack_from("<I", in_buf, 1)[0]
-                        if plen > 1024:
-                            break
-                        if len(in_buf) < 5 + plen:
-                            break
-                        payload = bytes(in_buf[5 : 5 + plen])
-                        del in_buf[: 5 + plen]
-                        if tag == b"S" and len(payload) == 4:
-                            sig = struct.unpack("<i", payload)[0]
-                            if sig in ALLOWED_SIGNALS:
-                                try:
-                                    proc.send_signal(sig)
-                                except OSError:
-                                    pass
-                elif key.data == "pidfd":
-                    rc = wait_pid(proc.pid)
-                    if rc is not None:
-                        exit_code = rc
-            if exit_code is None:
-                rc = wait_pid(proc.pid)
-                if rc is not None:
-                    exit_code = rc
+            key = sel.get_key(self.conn)
+            if key.events != events:
+                sel.modify(self.conn, events, data=("conn", self))
+        except KeyError:
+            pass
+
+    def _update_master_sel(self, sel):
+        if self.closed or not self.master_open or self.master_fd < 0:
+            return
+        events = 0
+        if not self.master_paused:
+            events |= selectors.EVENT_READ
+        if self.pty_write_buf:
+            events |= selectors.EVENT_WRITE
         try:
-            send_frame(conn, b"E", struct.pack("<i", exit_code if exit_code is not None else 1))
+            key = sel.get_key(self.master_fd)
+            if events == 0:
+                sel.unregister(self.master_fd)
+            elif key.events != events:
+                sel.modify(self.master_fd, events, data=("master", self))
+        except KeyError:
+            if events != 0:
+                sel.register(self.master_fd, events, data=("master", self))
+
+    def _unregister_fd(self, sel, fileobj):
+        try:
+            sel.unregister(fileobj)
+        except Exception:
+            pass
+
+    def _abort_conn(self, sel):
+        self.conn_open = False
+        self.in_buf.clear()
+        self.pty_write_buf.clear()
+        self._unregister_fd(sel, self.conn)
+        if self.proc is not None:
+            self._signal_child(signal.SIGHUP)
+        if self.proc is None or not self.master_open:
+            if self.proc is None:
+                self.close(sel)
+
+    def _signal_child(self, sig):
+        if self.proc is None:
+            return
+        try:
+            if self.use_tty:
+                os.killpg(self.proc.pid, sig)
+            else:
+                self.proc.send_signal(sig)
         except OSError:
             pass
-    finally:
-        sel.close()
-        if pidfd >= 0:
+
+    def fail_and_close(self, sel, message, code=1):
+        close_fds(self.fds)
+        self.fds.clear()
+        self.state = "CLOSING"
+        self.closing_after_flush = True
+        self.queue_json({"ok": False, "error": message, "code": code})
+        self._update_conn_sel(sel)
+
+    def close(self, sel):
+        if self.closed:
+            return
+        self.closed = True
+        self.conn_open = False
+        self.master_open = False
+        close_fds(self.fds)
+        self.fds.clear()
+        if self.master_fd >= 0:
+            self._unregister_fd(sel, self.master_fd)
             try:
-                os.close(pidfd)
+                os.close(self.master_fd)
             except OSError:
                 pass
+            self.master_fd = -1
+        if self.pidfd >= 0:
+            self._unregister_fd(sel, self.pidfd)
+            try:
+                os.close(self.pidfd)
+            except OSError:
+                pass
+            self.pidfd = -1
+        self._unregister_fd(sel, self.conn)
+        try:
+            self.conn.close()
+        except OSError:
+            pass
+        if self.proc is not None and wait_pid(self.proc.pid) is None:
+            self._signal_child(signal.SIGHUP)
+        self.in_buf.clear()
+        self.conn_write_buf.clear()
+        self.pty_write_buf.clear()
+
+    def on_header_ready(self, sel):
+        cmsg_space = socket.CMSG_SPACE(MAX_SCM_FDS * array.array("i").itemsize)
+        try:
+            chunk, ancdata, flags, _ = self.conn.recvmsg(4096, cmsg_space)
+        except BlockingIOError:
+            return
+        except OSError:
+            self.close(sel)
+            return
+
+        new_fds = []
+        overflow = False
+        for level, ctype, data in ancdata:
+            if level == socket.SOL_SOCKET and ctype == socket.SCM_RIGHTS:
+                arr = array.array("i")
+                arr.frombytes(data[: len(data) - (len(data) % arr.itemsize)])
+                for fd in arr:
+                    if len(self.fds) + len(new_fds) < MAX_SCM_FDS:
+                        new_fds.append(fd)
+                    else:
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
+                        overflow = True
+        self.fds.extend(new_fds)
+        if overflow or (flags & getattr(socket, "MSG_CTRUNC", 0)):
+            self.close(sel)
+            return
+        if not chunk:
+            self.close(sel)
+            return
+        if len(self.in_buf) + len(chunk) > MAX_IN_BUF_BYTES:
+            self.close(sel)
+            return
+        self.in_buf.extend(chunk)
+
+        if self.header_len is None and len(self.in_buf) >= 4:
+            hdr_len = struct.unpack_from("<I", self.in_buf, 0)[0]
+            if hdr_len == 0 or hdr_len > MAX_HEADER_BYTES:
+                self.close(sel)
+                return
+            self.header_len = hdr_len
+
+        if self.header_len is not None and len(self.in_buf) >= 4 + self.header_len:
+            raw_hdr = bytes(self.in_buf[4 : 4 + self.header_len])
+            del self.in_buf[: 4 + self.header_len]
+            try:
+                header = json.loads(raw_hdr.decode("utf-8"))
+            except Exception:
+                self.close(sel)
+                return
+            if not isinstance(header, dict):
+                self.close(sel)
+                return
+            self._handle_header(sel, header)
+
+    def _handle_header(self, sel, header):
+        op = header.get("op")
+        if op == "ping":
+            close_fds(self.fds)
+            self.fds.clear()
+            self.state = "CLOSING"
+            self.closing_after_flush = True
+            self.queue_json({"ok": True})
+            self._update_conn_sel(sel)
+            return
+
+        resolved, err = resolve_request(self.caller_pw, header)
+        if err:
+            self.fail_and_close(sel, err)
+            return
+        target_pw, target_gid, exec_argv, env, cwd = resolved
+        target_uid = target_pw.pw_uid
+
+        drop_kwargs = {}
+        if target_uid != 0 or target_gid != 0:
+            drop_kwargs = {
+                "user": target_uid,
+                "group": target_gid,
+                "extra_groups": os.getgrouplist(target_pw.pw_name, target_gid),
+            }
+
+        self.use_tty = bool(header.get("tty"))
+        if self.use_tty:
+            close_fds(self.fds)
+            self.fds.clear()
+            rows, cols = parse_winsize_dims(header)
+            master_fd, slave_fd = pty.openpty()
+            try:
+                if target_uid != 0 or target_gid != 0:
+                    try:
+                        os.fchown(slave_fd, target_uid, target_gid)
+                    except OSError:
+                        pass
+                set_winsize(slave_fd, rows, cols)
+
+                def _set_ctty():
+                    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+                proc = subprocess.Popen(
+                    exec_argv,
+                    stdin=slave_fd,
+                    stdout=slave_fd,
+                    stderr=slave_fd,
+                    cwd=cwd,
+                    env=env,
+                    start_new_session=True,
+                    preexec_fn=_set_ctty,
+                    close_fds=True,
+                    **drop_kwargs,
+                )
+            except Exception as e:
+                try:
+                    os.close(master_fd)
+                except OSError:
+                    pass
+                self.fail_and_close(sel, f"sudo: {e}")
+                return
+            finally:
+                try:
+                    os.close(slave_fd)
+                except OSError:
+                    pass
+            os.set_blocking(master_fd, False)
+            self.master_fd = master_fd
+            self.master_open = True
+            sel.register(master_fd, selectors.EVENT_READ, data=("master", self))
+        else:
+            if len(self.fds) != 3:
+                self.fail_and_close(sel, "sudo: expected 3 stdio descriptors")
+                return
+            try:
+                proc = subprocess.Popen(
+                    exec_argv,
+                    stdin=self.fds[0],
+                    stdout=self.fds[1],
+                    stderr=self.fds[2],
+                    cwd=cwd,
+                    env=env,
+                    close_fds=True,
+                    **drop_kwargs,
+                )
+            except Exception as e:
+                self.fail_and_close(sel, f"sudo: {e}")
+                return
+            finally:
+                close_fds(self.fds)
+                self.fds.clear()
+
+        self.proc = proc
+        self.state = "RUNNING"
+        self.queue_json({"ok": True})
+        if hasattr(os, "pidfd_open"):
+            try:
+                self.pidfd = os.pidfd_open(proc.pid)
+                sel.register(self.pidfd, selectors.EVENT_READ, data=("pidfd", self))
+            except OSError:
+                self.pidfd = -1
+        if self.in_buf:
+            self._process_in_buf(sel)
+        self._update_conn_sel(sel)
+        self._update_master_sel(sel)
+
+    def _process_in_buf(self, sel):
+        max_plen = MAX_PTY_FRAME_BYTES if self.use_tty else MAX_PIPED_FRAME_BYTES
+        while len(self.in_buf) >= 5:
+            tag = bytes(self.in_buf[:1])
+            plen = struct.unpack_from("<I", self.in_buf, 1)[0]
+            if plen > max_plen:
+                self._abort_conn(sel)
+                return
+            if len(self.in_buf) < 5 + plen:
+                break
+            payload = bytes(self.in_buf[5 : 5 + plen])
+            del self.in_buf[: 5 + plen]
+            if tag == b"D" and self.use_tty and self.master_open:
+                if len(self.pty_write_buf) + len(payload) > MAX_PTY_WRITE_BUF_BYTES:
+                    self._abort_conn(sel)
+                    return
+                self.pty_write_buf.extend(payload)
+            elif tag == b"W" and len(payload) == 4 and self.use_tty and self.master_open:
+                try:
+                    rows, cols = struct.unpack("<HH", payload)
+                    set_winsize(self.master_fd, rows, cols)
+                except (struct.error, ValueError, TypeError):
+                    pass
+            elif tag == b"S" and len(payload) == 4:
+                try:
+                    sig = struct.unpack("<i", payload)[0]
+                except struct.error:
+                    continue
+                if sig in ALLOWED_SIGNALS:
+                    self._signal_child(sig)
+
+    def on_conn_read(self, sel):
+        if self.state == "READING_HEADER":
+            self.on_header_ready(sel)
+            return
+        if self.state != "RUNNING":
+            return
+        avail = MAX_IN_BUF_BYTES - len(self.in_buf)
+        if avail <= 0:
+            self._abort_conn(sel)
+            return
+        try:
+            chunk = self.conn.recv(min(16384 if self.use_tty else 4096, avail))
+        except BlockingIOError:
+            return
+        except OSError:
+            chunk = b""
+        if not chunk:
+            self._abort_conn(sel)
+            return
+        self.in_buf.extend(chunk)
+        self._process_in_buf(sel)
+        self._update_master_sel(sel)
+
+    def on_conn_write(self, sel):
+        if not self.conn_write_buf:
+            self._update_conn_sel(sel)
+            if self.closing_after_flush:
+                self.close(sel)
+            return
+        try:
+            n = self.conn.send(self.conn_write_buf)
+        except BlockingIOError:
+            return
+        except OSError:
+            self.conn_write_buf.clear()
+            self._abort_conn(sel)
+            return
+        if n > 0:
+            del self.conn_write_buf[:n]
+        if self.master_open and self.master_paused and len(self.conn_write_buf) < (MAX_OUT_BUF_BYTES // 2):
+            self.master_paused = False
+            self._update_master_sel(sel)
+        self._update_conn_sel(sel)
+        if not self.conn_write_buf and self.closing_after_flush:
+            self.close(sel)
+
+    def on_master_read(self, sel):
+        if not self.master_open or self.master_fd < 0:
+            return
+        while len(self.conn_write_buf) < MAX_OUT_BUF_BYTES:
+            try:
+                chunk = os.read(self.master_fd, 16384)
+            except BlockingIOError:
+                break
+            except OSError:
+                chunk = b""
+            if not chunk:
+                self.master_open = False
+                self._unregister_fd(sel, self.master_fd)
+                try:
+                    os.close(self.master_fd)
+                except OSError:
+                    pass
+                self.master_fd = -1
+                break
+            if self.conn_open:
+                self.queue_frame(b"D", chunk)
+        if self.master_open and len(self.conn_write_buf) >= MAX_OUT_BUF_BYTES:
+            self.master_paused = True
+        self._update_master_sel(sel)
+        self._update_conn_sel(sel)
+
+    def on_master_write(self, sel):
+        if not self.master_open or self.master_fd < 0 or not self.pty_write_buf:
+            self._update_master_sel(sel)
+            return
+        try:
+            n = os.write(self.master_fd, self.pty_write_buf)
+        except BlockingIOError:
+            return
+        except OSError:
+            self.pty_write_buf.clear()
+            self._update_master_sel(sel)
+            return
+        if n > 0:
+            del self.pty_write_buf[:n]
+        self._update_master_sel(sel)
+
+    def check_exit(self, sel):
+        if self.proc is None or self.state != "RUNNING":
+            return
+        rc = wait_pid(self.proc.pid)
+        if rc is None:
+            return
+        if self.pidfd >= 0:
+            self._unregister_fd(sel, self.pidfd)
+            try:
+                os.close(self.pidfd)
+            except OSError:
+                pass
+            self.pidfd = -1
+        if self.master_open and self.master_fd >= 0:
+            if self.conn_open:
+                while len(self.conn_write_buf) < MAX_OUT_BUF_BYTES:
+                    try:
+                        chunk = os.read(self.master_fd, 16384)
+                    except (BlockingIOError, OSError):
+                        break
+                    if not chunk:
+                        break
+                    self.queue_frame(b"D", chunk)
+            self.master_open = False
+            self._unregister_fd(sel, self.master_fd)
+            try:
+                os.close(self.master_fd)
+            except OSError:
+                pass
+            self.master_fd = -1
+        if self.conn_open:
+            self.queue_frame(b"E", struct.pack("<i", rc))
+            self.closing_after_flush = True
+            self.state = "CLOSING"
+            self._update_conn_sel(sel)
+        else:
+            self.close(sel)
 
 
-def handle_client(conn):
-    fds = []
+def accept_client(srv, sel, sessions):
+    try:
+        conn, _ = srv.accept()
+    except (BlockingIOError, InterruptedError, OSError):
+        return
     try:
         cred = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
         _, puid, _ = struct.unpack("3i", cred)
         if puid not in allowed_peer_uids():
+            conn.close()
             return
-        try:
-            caller_pw = pwd.getpwuid(puid)
-        except KeyError:
-            return
-
-        header, fds = recv_header_and_fds(conn)
-        if header is None:
-            return
-        op = header.get("op")
-        if op == "ping":
-            send_json(conn, {"ok": True})
-            return
-
-        if op == "android-su":
-            target_pw = pwd.getpwuid(0)
-            target_gid = 0
-            raw_args = [str(x) for x in (header.get("argv") or [])]
-            exec_argv = ["/usr/local/bin/android-su", *raw_args]
-            env = build_target_env(
-                header.get("env"),
-                target_pw,
-                caller_pw,
-                preserve_env=False,
-                preserve_keys=(),
-                set_home=True,
-                login=False,
-                cmd_argv=exec_argv,
-            )
-            cwd = "/"
-        elif op == "sudo":
-            target_user = str(header.get("user") or "root")
-            try:
-                target_pw = pwd.getpwnam(target_user)
-            except KeyError:
-                send_json(conn, {"ok": False, "error": f"sudo: unknown user {target_user}", "code": 1})
-                return
-            group_name = header.get("group")
-            if group_name:
-                try:
-                    target_gid = grp.getgrnam(str(group_name)).gr_gid
-                except KeyError:
-                    send_json(conn, {"ok": False, "error": f"sudo: unknown group {group_name}", "code": 1})
-                    return
-            else:
-                target_gid = target_pw.pw_gid
-
-            login = bool(header.get("login"))
-            shell_flag = bool(header.get("shell"))
-            preserve_env = bool(header.get("preserve_env"))
-            preserve_keys = tuple(str(x) for x in (header.get("preserve_keys") or []))
-            set_home = bool(header.get("set_home"))
-            req_argv = [str(x) for x in (header.get("argv") or [])]
-
-            target_shell = target_pw.pw_shell or "/bin/bash"
-            if not os.path.exists(target_shell):
-                target_shell = "/bin/bash"
-
-            env = build_target_env(
-                header.get("env"),
-                target_pw,
-                caller_pw,
-                preserve_env=preserve_env,
-                preserve_keys=preserve_keys,
-                set_home=set_home,
-                login=login,
-                cmd_argv=req_argv or [target_shell],
-            )
-            if login:
-                exec_argv = [target_shell, "-l"] if not req_argv else [target_shell, "-l", "-c", shlex.join(req_argv)]
-                cwd = env["HOME"]
-            elif shell_flag:
-                exec_argv = [target_shell] if not req_argv else [target_shell, "-c", shlex.join(req_argv)]
-                cwd = str(header.get("cwd") or env["HOME"])
-            else:
-                if not req_argv:
-                    send_json(conn, {"ok": False, "error": "sudo: missing command", "code": 1})
-                    return
-                prog = req_argv[0]
-                resolved = prog if "/" in prog else shutil.which(prog, path=env["PATH"])
-                if not resolved or not os.path.exists(resolved):
-                    send_json(conn, {"ok": False, "error": f"sudo: {prog}: command not found", "code": 1})
-                    return
-                exec_argv = [resolved, *req_argv[1:]]
-                cwd = str(header.get("cwd") or "/")
-            if not os.path.isdir(cwd):
-                cwd = "/"
-        else:
-            send_json(conn, {"ok": False, "error": "unsupported operation", "code": 1})
-            return
-
-        use_tty = bool(header.get("tty"))
-        if use_tty:
-            master_fd, slave_fd = pty.openpty()
-            rows = int(header.get("rows") or 24)
-            cols = int(header.get("cols") or 80)
-            set_winsize(slave_fd, rows, cols)
-            try:
-                proc = subprocess.Popen(
-                    exec_argv,
-                    stdin=None,
-                    stdout=None,
-                    stderr=None,
-                    cwd=cwd,
-                    env=env,
-                    pass_fds=(slave_fd,),
-                    preexec_fn=make_preexec(target_pw.pw_uid, target_gid, target_pw.pw_name, slave_fd=slave_fd),
-                    close_fds=True,
-                )
-            except Exception as e:
-                os.close(slave_fd)
-                os.close(master_fd)
-                send_json(conn, {"ok": False, "error": f"sudo: {e}", "code": 1})
-                return
-            os.close(slave_fd)
-            try:
-                send_json(conn, {"ok": True})
-                relay_pty(conn, master_fd, proc)
-            finally:
-                os.close(master_fd)
-        else:
-            if len(fds) != 3:
-                send_json(conn, {"ok": False, "error": "sudo: expected 3 stdio descriptors", "code": 1})
-                return
-            try:
-                proc = subprocess.Popen(
-                    exec_argv,
-                    stdin=fds[0],
-                    stdout=fds[1],
-                    stderr=fds[2],
-                    cwd=cwd,
-                    env=env,
-                    preexec_fn=make_preexec(target_pw.pw_uid, target_gid, target_pw.pw_name, slave_fd=None),
-                    close_fds=True,
-                )
-            except Exception as e:
-                close_fds(fds)
-                fds = []
-                send_json(conn, {"ok": False, "error": f"sudo: {e}", "code": 1})
-                return
-            close_fds(fds)
-            fds = []
-            send_json(conn, {"ok": True})
-            relay_piped(conn, proc)
+        caller_pw = pwd.getpwuid(puid)
+        conn.setblocking(False)
+        session = ClientSession(conn, caller_pw)
+        sessions.add(session)
+        sel.register(conn, selectors.EVENT_READ, data=("conn", session))
     except Exception:
-        pass
-    finally:
-        close_fds(fds)
         try:
             conn.close()
         except OSError:
@@ -642,11 +859,11 @@ def main():
     if os.geteuid() != 0:
         sys.stderr.write("oma-elevated: must run as root\n")
         return 1
-    wheel_gid = 998
     try:
         wheel_gid = grp.getgrnam("wheel").gr_gid
     except KeyError:
-        pass
+        wheel_gid = 0
+        sys.stderr.write("oma-elevated: group 'wheel' not found; restricting socket to root\n")
 
     os.makedirs(RUN_DIR, mode=0o750, exist_ok=True)
     os.chown(RUN_DIR, 0, wheel_gid)
@@ -681,6 +898,7 @@ def main():
     os.chown(tmp_sock, 0, wheel_gid)
     os.chmod(tmp_sock, 0o660)
     srv.listen(32)
+    srv.setblocking(False)
     os.replace(tmp_sock, SOCK_PATH)
 
     if ready_fd >= 0:
@@ -696,15 +914,58 @@ def main():
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
 
+    sel = selectors.DefaultSelector()
+    sel.register(srv, selectors.EVENT_READ, data=("srv", None))
+    sessions = set()
     try:
         while True:
+            need_poll = any(
+                (s.state == "RUNNING" and s.pidfd < 0) or s.state == "READING_HEADER"
+                for s in sessions
+            )
             try:
-                conn, _ = srv.accept()
+                events = sel.select(timeout=0.05 if need_poll else 1.0)
             except InterruptedError:
                 continue
-            t = threading.Thread(target=handle_client, args=(conn,), daemon=True)
-            t.start()
+            for key, mask in events:
+                kind, obj = key.data
+                if kind == "srv":
+                    accept_client(srv, sel, sessions)
+                    continue
+                session = obj
+                if session.closed:
+                    continue
+                if kind == "conn":
+                    if mask & selectors.EVENT_READ:
+                        session.on_conn_read(sel)
+                    if not session.closed and (mask & selectors.EVENT_WRITE):
+                        session.on_conn_write(sel)
+                elif kind == "master":
+                    if mask & selectors.EVENT_READ:
+                        session.on_master_read(sel)
+                    if not session.closed and (mask & selectors.EVENT_WRITE):
+                        session.on_master_write(sel)
+                elif kind == "pidfd":
+                    session.check_exit(sel)
+
+            now = time.monotonic()
+            for session in list(sessions):
+                if session.closed:
+                    sessions.discard(session)
+                    continue
+                if session.state == "READING_HEADER" and (now - session.created_at) > HEADER_TIMEOUT_SEC:
+                    session.close(sel)
+                    sessions.discard(session)
+                    continue
+                if session.state == "RUNNING":
+                    session.check_exit(sel)
+                if session.closed:
+                    sessions.discard(session)
     finally:
+        for session in list(sessions):
+            session.close(sel)
+        sessions.clear()
+        sel.close()
         try:
             srv.close()
         except OSError:

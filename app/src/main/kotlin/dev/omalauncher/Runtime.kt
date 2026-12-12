@@ -494,7 +494,7 @@ class Runtime(
                 try {
                     before?.join()
                     pacman.lock.withLock {
-                        if (linux) shutdownLinuxServices()
+                        if (linux) shutdownLinuxServices() else withContext(Dispatchers.IO) { proot.stop() }
                         val ok = snapshots.restoreNow(id, includeHome)
                         if (ok) {
                             withContext(Dispatchers.IO) {
@@ -527,7 +527,15 @@ class Runtime(
                 sessionBus.stop()
                 computerLink.linuxChanged(false)
                 deviceSync.linuxChanged(false)
-                withContext(Dispatchers.IO) { proot.killAll() }
+                val unmounted =
+                    withContext(Dispatchers.IO) {
+                        proot.killAll()
+                        proot.unmountAllUnder(proot.rootfs)
+                    }
+                if (!unmounted) {
+                    Log.e(TAG, "refusing to remove rootfs while mounts remain active")
+                    return@launch
+                }
                 bootstrap.remove()
                 withContext(Dispatchers.IO) {
                     updates.forget()

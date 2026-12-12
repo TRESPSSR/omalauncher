@@ -75,7 +75,7 @@ class Snapshots(
     }
 
     fun delete(id: String) {
-        if (busy) return
+        if (busy || !SnapshotPlan.isValidId(id)) return
         scope.launch {
             mutex.withLock {
                 withContext(Dispatchers.IO) {
@@ -103,6 +103,7 @@ class Snapshots(
         restoreHome: Boolean,
     ): Boolean =
         mutex.withLock {
+            if (!SnapshotPlan.isValidId(id)) return@withLock false
             val meta = list.firstOrNull { it.id == id } ?: return@withLock false
             val archive = File(File(dir, id), meta.archive)
             if (!archive.isFile) {
@@ -152,7 +153,10 @@ class Snapshots(
                 val id = SnapshotMeta.idAt(now, existing)
                 val snapDir = File(dir, id).apply { mkdirs() }
                 val root = KernelSu.available()
-                val useZstd = root && File(proot.rootfs, "usr/bin/zstd").exists()
+                val useZstd =
+                    root &&
+                        File(proot.rootfs, "usr/bin/zstd").exists() &&
+                        File(proot.rootfs, "usr/lib/ld-linux-aarch64.so.1").exists()
                 val archiveName = if (useZstd) "rootfs.tar.zst" else "rootfs.tar.gz"
                 val archive = File(snapDir, archiveName)
                 val created =
@@ -183,6 +187,7 @@ class Snapshots(
                 refresh()
                 if (reason == SnapshotReason.Update) {
                     for (old in SnapshotPlan.pruneAuto(list, keep)) {
+                        if (!SnapshotPlan.isValidId(old.id)) continue
                         val target = File(dir, old.id)
                         if (root) {
                             KernelSu.exec("rm -rf ${shellQuote(target.absolutePath)}", timeoutSeconds = 20)
@@ -209,20 +214,32 @@ class Snapshots(
         useZstd: Boolean,
         includeHome: Boolean,
     ): Boolean {
+        val parentDir = archive.parentFile ?: return false
         val rootfs = shellQuote(proot.rootfs.absolutePath)
         val dst = shellQuote(archive.absolutePath)
         val excludes = SnapshotPlan.excludes(includeHome).joinToString(" ") { "--exclude=${shellQuote(it)}" }
-        val compress =
+        val ldBin = shellQuote(File(proot.rootfs, "usr/lib/ld-linux-aarch64.so.1").absolutePath)
+        val libDir = shellQuote(File(proot.rootfs, "usr/lib").absolutePath)
+        val tarBin = shellQuote(File(proot.rootfs, "usr/bin/tar").absolutePath)
+        val zstdBin = shellQuote(File(proot.rootfs, "usr/bin/zstd").absolutePath)
+        val tarRcFile = shellQuote(File(parentDir, ".tar.rc").absolutePath)
+        val body =
             if (useZstd) {
-                "\"\$tar_bin\" --numeric-owner --one-file-system $excludes -C $rootfs -cf - . | ${shellQuote(File(proot.rootfs, "usr/bin/zstd").absolutePath)} -T0 -3 -q -o $dst"
+                "[ -x \"\$ld_bin\" ] && [ -x \"\$tar_bin\" ] && [ -x \"\$zstd_bin\" ] || exit 1; " +
+                    "rm -f $tarRcFile; " +
+                    "( \"\$ld_bin\" --library-path \"\$lib_dir\" \"\$tar_bin\" --numeric-owner --one-file-system $excludes -C $rootfs -cf - .; " +
+                    "printf '%s\\n' \"\$?\" > $tarRcFile ) | \"\$ld_bin\" --library-path \"\$lib_dir\" \"\$zstd_bin\" -T0 -3 -q -o $dst; " +
+                    "zstd_rc=\$?; tar_rc=\$(cat $tarRcFile 2>/dev/null || echo 1); rm -f $tarRcFile; " +
+                    "[ \"\$tar_rc\" -eq 0 ] && [ \"\$zstd_rc\" -eq 0 ] && chmod 644 $dst"
             } else {
-                "\"\$tar_bin\" --numeric-owner --one-file-system $excludes -C $rootfs -czf $dst ."
+                "if [ -x \"\$ld_bin\" ] && [ -x \"\$tar_bin\" ]; then " +
+                    "\"\$ld_bin\" --library-path \"\$lib_dir\" \"\$tar_bin\" --numeric-owner --one-file-system $excludes -C $rootfs -czf $dst .; " +
+                    "else /system/bin/tar -czf $dst -C $rootfs .; fi && chmod 644 $dst"
             }
         val script =
-            "tar_bin=${shellQuote(File(proot.rootfs, "usr/bin/tar").absolutePath)}; " +
-                "[ -x \"\$tar_bin\" ] || tar_bin=/system/bin/tar; " +
-                "mkdir -p ${shellQuote(archive.parentFile!!.absolutePath)} && " +
-                "$compress && chmod 644 $dst"
+            "unset LD_PRELOAD LD_LIBRARY_PATH; " +
+                "ld_bin=$ldBin; lib_dir=$libDir; tar_bin=$tarBin; zstd_bin=$zstdBin; " +
+                "mkdir -p ${shellQuote(parentDir.absolutePath)} || exit 1; $body"
         val res = KernelSu.exec(script, timeoutSeconds = 300)
         if (!res.ok) Log.w(TAG, "root snapshot failed (${res.exitCode}): ${res.output.takeLast(300)}")
         return res.ok
@@ -251,11 +268,40 @@ class Snapshots(
         archive: File,
         restoreHome: Boolean,
     ): Boolean {
-        val rootfs = shellQuote(proot.rootfs.absolutePath)
-        val staging = shellQuote(File(proot.filesDir, "arch.restore").absolutePath)
-        val backup = shellQuote(File(proot.filesDir, "arch.old").absolutePath)
+        val stagingDir = File(proot.filesDir, "arch.restore")
+        val backupDir = File(proot.filesDir, "arch.old")
+        if (!proot.unmountAllUnder(proot.rootfs) || !proot.unmountAllUnder(stagingDir) || !proot.unmountAllUnder(backupDir)) {
+            Log.w(TAG, "aborting root restore: active mounts remain under rootfs")
+            return false
+        }
+        val filesCanonical = runCatching { proot.filesDir.canonicalFile }.getOrDefault(proot.filesDir)
+        val rootfsCanonical = runCatching { proot.rootfs.canonicalPath }.getOrDefault(proot.rootfs.absolutePath).trimEnd('/')
+        val rootfsAbsolute = proot.rootfs.absolutePath.trimEnd('/')
+        val stagingAbsolute = stagingDir.absolutePath.trimEnd('/')
+        val stagingCanonical = File(filesCanonical, "arch.restore").path.trimEnd('/')
+        val backupAbsolute = backupDir.absolutePath.trimEnd('/')
+        val backupCanonical = File(filesCanonical, "arch.old").path.trimEnd('/')
+        val rootfs = shellQuote(rootfsAbsolute)
+        val rootfsCanon = shellQuote(rootfsCanonical)
+        val staging = shellQuote(stagingAbsolute)
+        val stagingCanon = shellQuote(stagingCanonical)
+        val backup = shellQuote(backupAbsolute)
+        val backupCanon = shellQuote(backupCanonical)
         val src = shellQuote(archive.absolutePath)
         val isZstd = archive.name.endsWith(".zst")
+        val ldBin = shellQuote(File(proot.rootfs, "usr/lib/ld-linux-aarch64.so.1").absolutePath)
+        val libDir = shellQuote(File(proot.rootfs, "usr/lib").absolutePath)
+        val tarBin = shellQuote(File(proot.rootfs, "usr/bin/tar").absolutePath)
+        val zstdBin = shellQuote(File(proot.rootfs, "usr/bin/zstd").absolutePath)
+        val zstdRcFile = shellQuote(File(proot.filesDir, "arch.restore.zstd.rc").absolutePath)
+        val mountCheckFn =
+            "has_mounts_under() { " +
+                "while read -r _i _p _d _rt m _rs; do " +
+                "case \"\$m\" in " +
+                "$rootfs|$rootfs/*|$rootfsCanon|$rootfsCanon/*|" +
+                "$staging|$staging/*|$stagingCanon|$stagingCanon/*|" +
+                "$backup|$backup/*|$backupCanon|$backupCanon/*) return 0 ;; " +
+                "esac; done < /proc/self/mountinfo; return 1; }; "
         val keepHome =
             if (restoreHome) {
                 ""
@@ -264,26 +310,41 @@ class Snapshots(
             }
         val extract =
             if (isZstd) {
-                "${shellQuote(File(proot.rootfs, "usr/bin/zstd").absolutePath)} -d -q -c $src | \"\$tar_bin\" --numeric-owner -C $staging -xf -"
+                "[ -x \"\$ld_bin\" ] && [ -x \"\$tar_bin\" ] && [ -x \"\$zstd_bin\" ] && " +
+                    "( rm -f $zstdRcFile; " +
+                    "( \"\$ld_bin\" --library-path \"\$lib_dir\" \"\$zstd_bin\" -d -q -c $src; printf '%s\\n' \"\$?\" > $zstdRcFile ) | " +
+                    "\"\$ld_bin\" --library-path \"\$lib_dir\" \"\$tar_bin\" --numeric-owner -C $staging -xf -; " +
+                    "tar_rc=\$?; zstd_rc=\$(cat $zstdRcFile 2>/dev/null || echo 1); rm -f $zstdRcFile; " +
+                    "[ \"\$zstd_rc\" -eq 0 ] && [ \"\$tar_rc\" -eq 0 ] )"
             } else {
-                "\"\$tar_bin\" --numeric-owner -C $staging -xzf $src"
+                "(if [ -x \"\$ld_bin\" ] && [ -x \"\$tar_bin\" ]; then " +
+                    "\"\$ld_bin\" --library-path \"\$lib_dir\" \"\$tar_bin\" --numeric-owner -C $staging -xzf $src; " +
+                    "else /system/bin/tar -xzf $src -C $staging; fi)"
             }
         val filesDir = shellQuote(proot.filesDir.absolutePath)
         val script =
-            "tar_bin=${shellQuote(File(proot.rootfs, "usr/bin/tar").absolutePath)}; " +
-                "[ -x \"\$tar_bin\" ] || tar_bin=/system/bin/tar; " +
+            "unset LD_PRELOAD LD_LIBRARY_PATH; " +
+                "ld_bin=$ldBin; lib_dir=$libDir; tar_bin=$tarBin; zstd_bin=$zstdBin; " +
+                mountCheckFn +
+                "if has_mounts_under; then echo 'mounts remain under rootfs' >&2; exit 1; fi; " +
                 "rm -rf $staging $backup && mkdir -p $staging && " +
                 "$extract && " +
                 keepHome +
                 "mkdir -p $staging/proc $staging/sys $staging/dev $staging/tmp $staging/run/user/0 $staging/sdcard && " +
                 "app_ctx=\$(stat -c %C $filesDir 2>/dev/null || true); " +
                 "case \"\$app_ctx\" in u:object_r:app_data_file:s0:c*) chcon -Rh \"\$app_ctx\" $staging 2>/dev/null || true ;; esac; " +
-                "rm -f $staging/var/lib/omalauncher-mcs && " +
+                "rm -f $staging/var/lib/omalauncher-mcs || exit 1; " +
+                "if has_mounts_under; then echo 'mounts reappeared before swap' >&2; exit 1; fi; " +
                 "mv $rootfs $backup && mv $staging $rootfs && rm -rf $backup"
-        val res = KernelSu.exec(script, timeoutSeconds = 300)
+        val res = KernelSu.exec(script, timeoutSeconds = 300, mountMaster = true)
         if (!res.ok) {
             Log.w(TAG, "root restore failed (${res.exitCode}): ${res.output.takeLast(300)}")
-            KernelSu.exec("if [ ! -d $rootfs ] && [ -d $backup ]; then mv $backup $rootfs; fi; rm -rf $staging", timeoutSeconds = 30)
+            val cleanup =
+                mountCheckFn +
+                    "rm -f $zstdRcFile; " +
+                    "if [ ! -d $rootfs ] && [ -d $backup ]; then mv $backup $rootfs; fi; " +
+                    "if ! has_mounts_under; then rm -rf $staging; fi"
+            KernelSu.exec(cleanup, timeoutSeconds = 30, mountMaster = true)
         }
         return res.ok
     }
@@ -302,23 +363,41 @@ class Snapshots(
             LauncherData.deleteTree(staging)
             return false
         }
-        if (!restoreHome) {
-            for (d in listOf("root", "home")) {
-                val cur = File(proot.rootfs, d)
-                val dst = File(staging, d)
-                if (cur.isDirectory) {
-                    LauncherData.deleteTree(dst)
-                    cur.renameTo(dst)
-                }
-            }
-        }
         for (sub in listOf("proc", "sys", "dev", "tmp", "run/user/0", "sdcard")) File(staging, sub).mkdirs()
         if (!proot.rootfs.renameTo(backup)) {
             LauncherData.deleteTree(staging)
             return false
         }
-        if (!staging.renameTo(proot.rootfs)) {
-            backup.renameTo(proot.rootfs)
+        val moved = mutableListOf<String>()
+        var moveOk = true
+        if (!restoreHome) {
+            for (d in listOf("root", "home")) {
+                val cur = File(backup, d)
+                val dst = File(staging, d)
+                if (cur.isDirectory) {
+                    LauncherData.deleteTree(dst)
+                    if (cur.renameTo(dst)) {
+                        moved += d
+                    } else {
+                        moveOk = false
+                        break
+                    }
+                }
+            }
+        }
+        if (!moveOk || !staging.renameTo(proot.rootfs)) {
+            var allRestored = true
+            for (d in moved) {
+                val staged = File(staging, d)
+                val orig = File(backup, d)
+                if (staged.exists() && !orig.exists() && !staged.renameTo(orig)) {
+                    allRestored = false
+                }
+            }
+            val backRestored = !proot.rootfs.exists() && backup.renameTo(proot.rootfs)
+            if (allRestored && backRestored) {
+                LauncherData.deleteTree(staging)
+            }
             return false
         }
         LauncherData.deleteTree(backup)

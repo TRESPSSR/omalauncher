@@ -83,6 +83,9 @@ class DesktopActivity : ComponentActivity() {
             },
         )
     private val preImeHandler: (KeyEvent) -> Boolean = shortcuts::handle
+    private val closeActivityHandler: () -> Unit = {
+        if (!isFinishing && !isDestroyed) finishAndRemoveTask()
+    }
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(newBase)
@@ -103,9 +106,7 @@ class DesktopActivity : ComponentActivity() {
         if (!runtime.desktop.running && !runtime.desktop.starting) {
             runtime.desktop.start(currentDisplayId(), launchWindow = false)
         }
-        runtime.desktop.onCloseActivity = {
-            if (!isFinishing && !isDestroyed) finishAndRemoveTask()
-        }
+        runtime.desktop.onCloseActivity = closeActivityHandler
         setContent {
             BackHandler(enabled = runtime.desktop.window != null) {}
             LeftToRight { DesktopContent() }
@@ -298,8 +299,10 @@ class DesktopActivity : ComponentActivity() {
         super.onDestroy()
         surfaceView = null
         keyboardSink = null
-        if (isFinishing) {
+        if (runtime.desktop.onCloseActivity === closeActivityHandler) {
             runtime.desktop.onCloseActivity = null
+        }
+        if (isFinishing) {
             if (runtime.desktop.running) runtime.desktop.stop()
         }
     }

@@ -80,7 +80,12 @@ object SnapshotPlan {
             "root/.config/omarchy/themes/*",
             "root/.config/omarchy/backgrounds/*",
             "root/.cache/*",
+            "home/*/.cache/*",
         )
+
+    private val SAFE_ID = Regex("^[A-Za-z0-9._-]+$")
+
+    fun isValidId(id: String): Boolean = SAFE_ID.matches(id) && id != "." && id != ".."
 
     fun excludes(includeHome: Boolean): List<String> =
         if (includeHome) BASE_EXCLUDES else BASE_EXCLUDES + listOf("root/*", "home/*")

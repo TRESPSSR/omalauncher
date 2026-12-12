@@ -71,33 +71,44 @@ ALARM_HOME=/home/alarm
 ALARM_RUN="/run/user/$ALARM_UID"
 
 ensure_alarm_user() {
-  if getent group alarm >/dev/null 2>&1; then
-    cur_gid="$(getent group alarm | cut -d: -f3)"
-    if [ "$cur_gid" != "$ALARM_GID" ]; then
-      groupmod -g "$ALARM_GID" alarm 2>/dev/null || true
-    fi
-  else
-    groupadd -g "$ALARM_GID" alarm
-  fi
-
-  sup_groups="wheel"
-  getent group aid_inet >/dev/null 2>&1 && sup_groups="$sup_groups,aid_inet"
-  getent group aid_media_rw >/dev/null 2>&1 && sup_groups="$sup_groups,aid_media_rw"
-
-  if id -u alarm >/dev/null 2>&1; then
-    cur_uid="$(id -u alarm)"
-    if [ "$cur_uid" != "$ALARM_UID" ]; then
-      if [ -d "$ALARM_HOME" ]; then
-        usermod -u "$ALARM_UID" -g "$ALARM_GID" -G "$sup_groups" -d "$ALARM_HOME" -s /bin/bash alarm
-      else
-        usermod -u "$ALARM_UID" -g "$ALARM_GID" -G "$sup_groups" -d "$ALARM_HOME" -m -s /bin/bash alarm
+  mutate_alarm_ids() {
+    if getent group alarm >/dev/null 2>&1; then
+      cur_gid="$(getent group alarm | cut -d: -f3)"
+      if [ "$cur_gid" != "$ALARM_GID" ]; then
+        groupmod -g "$ALARM_GID" alarm 2>/dev/null || true
       fi
-      find /tmp /run/user -maxdepth 2 -user "$cur_uid" -exec chown -h "$ALARM_UID:$ALARM_GID" {} + 2>/dev/null || true
     else
-      usermod -g "$ALARM_GID" -G "$sup_groups" -d "$ALARM_HOME" -s /bin/bash alarm 2>/dev/null || true
+      groupadd -g "$ALARM_GID" alarm
     fi
+
+    sup_groups="wheel"
+    getent group aid_inet >/dev/null 2>&1 && sup_groups="$sup_groups,aid_inet"
+    getent group aid_media_rw >/dev/null 2>&1 && sup_groups="$sup_groups,aid_media_rw"
+
+    if id -u alarm >/dev/null 2>&1; then
+      cur_uid="$(id -u alarm)"
+      if [ "$cur_uid" != "$ALARM_UID" ]; then
+        if [ -d "$ALARM_HOME" ]; then
+          usermod -u "$ALARM_UID" -g "$ALARM_GID" -G "$sup_groups" -d "$ALARM_HOME" -s /bin/bash alarm
+        else
+          usermod -u "$ALARM_UID" -g "$ALARM_GID" -G "$sup_groups" -d "$ALARM_HOME" -m -s /bin/bash alarm
+        fi
+        find /tmp /run/user -maxdepth 2 -user "$cur_uid" -exec chown -h "$ALARM_UID:$ALARM_GID" {} + 2>/dev/null || true
+      else
+        usermod -g "$ALARM_GID" -G "$sup_groups" -d "$ALARM_HOME" -s /bin/bash alarm 2>/dev/null || true
+      fi
+    else
+      useradd -u "$ALARM_UID" -g "$ALARM_GID" -G "$sup_groups" -m -d "$ALARM_HOME" -s /bin/bash alarm
+    fi
+  }
+
+  if command -v flock >/dev/null 2>&1; then
+    (
+      flock -x 9
+      mutate_alarm_ids
+    ) 9>>/etc/.oma-passwd.lock || return $?
   else
-    useradd -u "$ALARM_UID" -g "$ALARM_GID" -G "$sup_groups" -m -d "$ALARM_HOME" -s /bin/bash alarm
+    mutate_alarm_ids || return $?
   fi
 
   mkdir -p "$ALARM_HOME/.config/foot" "$ALARM_HOME/.cache" "$ALARM_HOME/.local/state" "$ALARM_HOME/.local/share"

@@ -579,6 +579,58 @@ if [ -z "$CHROOT_BIN" ] || [ ! -x "$CHROOT_BIN" ]; then
   exit 127
 fi
 
+ensure_guest_ids() {
+  [ -d "$ROOTFS/etc" ] || return 0
+  need_ids=0
+  grep -q ":x:${APP_GID}:" "$ROOTFS/etc/passwd" 2>/dev/null || need_ids=1
+  grep -q "^oma:" "$ROOTFS/etc/group" 2>/dev/null || need_ids=1
+  grep -q ":3003:" "$ROOTFS/etc/group" 2>/dev/null || need_ids=1
+  grep -q ":1023:" "$ROOTFS/etc/group" 2>/dev/null || need_ids=1
+  [ "$need_ids" -eq 0 ] && return 0
+
+  write_guest_ids() {
+    if ! grep -q ":x:${APP_GID}:" "$ROOTFS/etc/passwd" 2>/dev/null; then
+      printf 'oma:x:%s:%s::/root:/bin/bash\n' "$APP_GID" "$APP_GID" >>"$ROOTFS/etc/passwd" 2>/dev/null || true
+    fi
+    if ! grep -q "^oma:" "$ROOTFS/etc/group" 2>/dev/null; then
+      printf 'oma:x:%s:\n' "$APP_GID" >>"$ROOTFS/etc/group" 2>/dev/null || true
+    fi
+    if ! grep -q ":3003:" "$ROOTFS/etc/group" 2>/dev/null; then
+      printf 'aid_inet:x:3003:\n' >>"$ROOTFS/etc/group" 2>/dev/null || true
+    fi
+    if ! grep -q ":1023:" "$ROOTFS/etc/group" 2>/dev/null; then
+      printf 'aid_media_rw:x:1023:\n' >>"$ROOTFS/etc/group" 2>/dev/null || true
+    fi
+  }
+
+  if command -v flock >/dev/null 2>&1; then
+    (
+      flock -x 9
+      write_guest_ids
+    ) 9>>"$ROOTFS/etc/.oma-passwd.lock" 2>/dev/null || true
+  else
+    passwd_lock="$TMP_DIR/.passwd.lock"
+    li=0
+    while ! mkdir "$passwd_lock" 2>/dev/null; do
+      lpid=$(cat "$passwd_lock/pid" 2>/dev/null || true)
+      if [ -n "$lpid" ] && ! kill -0 "$lpid" 2>/dev/null; then
+        rm -rf "$passwd_lock" 2>/dev/null || true
+        continue
+      fi
+      li=$((li + 1))
+      if [ "$li" -ge 100 ]; then
+        rm -rf "$passwd_lock" 2>/dev/null || true
+        mkdir "$passwd_lock" 2>/dev/null || true
+        break
+      fi
+      sleep 0.1 2>/dev/null || sleep 1
+    done
+    printf '%s\n' "$$" >"$passwd_lock/pid" 2>/dev/null || true
+    write_guest_ids
+    rm -rf "$passwd_lock" 2>/dev/null || true
+  fi
+}
+
 GUEST_XDG_RUNTIME_DIR="/run/user/0"
 USER_NAME="root"
 if [ "${OMALAUNCHER_DROP_UID:-0}" = "1" ]; then
@@ -587,18 +639,7 @@ if [ "${OMALAUNCHER_DROP_UID:-0}" = "1" ]; then
     exit 1
   fi
   USER_NAME="oma"
-  if ! grep -q ":x:${APP_GID}:" "$ROOTFS/etc/passwd" 2>/dev/null; then
-    printf 'oma:x:%s:%s::/root:/bin/bash\n' "$APP_GID" "$APP_GID" >>"$ROOTFS/etc/passwd" 2>/dev/null || true
-  fi
-  if ! grep -q "^oma:" "$ROOTFS/etc/group" 2>/dev/null; then
-    printf 'oma:x:%s:\n' "$APP_GID" >>"$ROOTFS/etc/group" 2>/dev/null || true
-  fi
-  if ! grep -q ":3003:" "$ROOTFS/etc/group" 2>/dev/null; then
-    printf 'aid_inet:x:3003:\n' >>"$ROOTFS/etc/group" 2>/dev/null || true
-  fi
-  if ! grep -q ":1023:" "$ROOTFS/etc/group" 2>/dev/null; then
-    printf 'aid_media_rw:x:1023:\n' >>"$ROOTFS/etc/group" 2>/dev/null || true
-  fi
+  ensure_guest_ids
   GUEST_XDG_RUNTIME_DIR="/run/user/$APP_GID"
   OMA_RUN="$ROOTFS$GUEST_XDG_RUNTIME_DIR"
   mkdir -p "$OMA_RUN" 2>/dev/null || true

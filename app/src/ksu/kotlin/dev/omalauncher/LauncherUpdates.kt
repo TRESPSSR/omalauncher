@@ -111,13 +111,30 @@ class LauncherUpdates(
             conn.instanceFollowRedirects = true
             conn.setRequestProperty("User-Agent", "omalauncher-extended")
             if (conn.responseCode !in 200..299) return null
+            if (conn.contentLengthLong > MAX_APK_BYTES) return null
+            var total = 0L
             conn.inputStream.use { input ->
-                tmp.outputStream().use { output -> input.copyTo(output) }
+                tmp.outputStream().use { output ->
+                    val buf = ByteArray(8192)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > MAX_APK_BYTES) {
+                            tmp.delete()
+                            return null
+                        }
+                        output.write(buf, 0, n)
+                    }
+                }
             }
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
         } finally {
             conn.disconnect()
         }
-        if (tmp.length() < MIN_APK_BYTES || !isZip(tmp)) {
+        if (tmp.length() < MIN_APK_BYTES || tmp.length() > MAX_APK_BYTES || !isZip(tmp)) {
             tmp.delete()
             return null
         }
@@ -134,15 +151,9 @@ class LauncherUpdates(
         }.getOrDefault(false)
 
     private fun installSelfWithRoot(apk: File): Boolean {
-        if (!KernelSu.available()) return false
+        if (!KernelSu.available() || !VALID_PKG.matches(context.packageName)) return false
         val tmp = "/data/local/tmp/omalauncher-ota-${System.currentTimeMillis()}.apk"
-        val src = shellQuote(apk.absolutePath)
-        val dst = shellQuote(tmp)
-        val pkg = shellQuote(context.packageName)
-        val script =
-            "cp $src $dst && chmod 644 $dst && " +
-                "nohup /system/bin/sh -c 'sleep 1; pm install -r $dst && am start -n $pkg/.MainActivity; rm -f $dst' </dev/null >/dev/null 2>&1 &"
-        return KernelSu.exec(script, timeoutSeconds = 15).ok
+        return KernelSu.exec(installSelfScript(apk.absolutePath, tmp, context.packageName), timeoutSeconds = 15).ok
     }
 
     private fun openInstaller(apk: File) {
@@ -159,7 +170,21 @@ class LauncherUpdates(
         const val RELEASES = "https://api.github.com/repos/TRESPSSR/omalauncher-extended/releases?per_page=15"
         const val CHECK_EVERY = 60 * 60_000L
         private const val MIN_APK_BYTES = 1_000_000L
+        private const val MAX_APK_BYTES = 256L * 1024 * 1024
+        private val VALID_PKG = Regex("^[A-Za-z0-9._]+$")
         private val TAG_VERSION = Regex("""(?:ksu-)?v(\d+(?:\.\d+)*)(?:-ext\.(\d+))?(?:-.*)?""")
+
+        internal fun installSelfScript(
+            apkPath: String,
+            tmpPath: String,
+            packageName: String,
+        ): String {
+            val src = shellQuote(apkPath)
+            val dst = shellQuote(tmpPath)
+            val pkg = shellQuote(packageName)
+            return "cp $src $dst && chmod 644 $dst && " +
+                "nohup /system/bin/sh -c 'sleep 1; pm install -r \"\$1\" && am start -n \"\$2/.MainActivity\"; rm -f \"\$1\"' _ $dst $pkg </dev/null >/dev/null 2>&1 &"
+        }
 
         private val VERSION_PATTERN = Regex("""(?:ksu-)?v?(\d+(?:\.\d+)*)(?:-ext\.(\d+))?(?:-.*)?""")
 

@@ -293,17 +293,24 @@ class Proot(
     }
 
     internal fun ksuUnmountAll() {
-        if (!KernelSu.available() || !rootfs.exists()) return
-        val rootCanonical = runCatching { rootfs.canonicalPath }.getOrDefault(rootfs.absolutePath)
-        val rootAbsolute = rootfs.absolutePath
+        unmountAllUnder(rootfs)
+    }
+
+    internal fun unmountAllUnder(target: File = rootfs): Boolean {
+        if (!KernelSu.available() || !target.exists()) return true
+        val rootCanonical = runCatching { target.canonicalPath }.getOrDefault(target.absolutePath).trimEnd('/')
+        val rootAbsolute = target.absolutePath.trimEnd('/')
+        if (rootCanonical.isEmpty() || rootAbsolute.isEmpty()) return false
         val q1 = shellQuote(rootCanonical)
         val q2 = shellQuote(rootAbsolute)
         val script =
             "r=$q1; r2=$q2; " +
                 "list_pids() { " +
                 "for p in /proc/[0-9]*; do " +
-                "pr=\$(readlink \"\$p/root\" 2>/dev/null); " +
-                "case \"\$pr\" in \"\$r\"|\"\$r2\") printf '%s ' \"\${p#/proc/}\" ;; esac; " +
+                "pid=\${p#/proc/}; [ \"\$pid\" = \"\$\$\" ] && continue; " +
+                "pr=\$(readlink \"\$p/root\" 2>/dev/null); pc=\$(readlink \"\$p/cwd\" 2>/dev/null); " +
+                "case \"\$pr\" in \"\$r\"|\"\$r\"/*|\"\$r2\"|\"\$r2\"/*) printf '%s ' \"\$pid\"; continue ;; esac; " +
+                "case \"\$pc\" in \"\$r\"|\"\$r\"/*|\"\$r2\"|\"\$r2\"/*) printf '%s ' \"\$pid\" ;; esac; " +
                 "done; }; " +
                 "pids=\$(list_pids); " +
                 "if [ -n \"\$pids\" ]; then " +
@@ -311,19 +318,30 @@ class Proot(
                 "for _ in 1 2 3 4 5; do " +
                 "pids=\$(list_pids); [ -z \"\$pids\" ] && break; sleep 0.2; " +
                 "done; " +
-                "[ -n \"\$pids\" ] && kill -9 \$pids 2>/dev/null || true; " +
+                "[ -n \"\$pids\" ] && kill -9 \$pids 2>/dev/null || true; sleep 0.2; " +
                 "fi; " +
                 "sync 2>/dev/null || true; " +
-                "has_m() { while read -r _i _p _d _rt mp _rs; do [ \"\$mp\" = \"\$1\" ] && return 0; done < /proc/self/mountinfo; return 1; }; " +
+                "unmount_pass() { " +
                 "while read -r _i _p _d _rt m _rs; do " +
-                "case \"\$m\" in \"\$r\"/*|\"\$r2\"/*) printf '%06d %s\\n' \"\${#m}\" \"\$m\" ;; esac; " +
+                "case \"\$m\" in \"\$r\"|\"\$r\"/*|\"\$r2\"|\"\$r2\"/*) printf '%06d %s\\n' \"\${#m}\" \"\$m\" ;; esac; " +
                 "done < /proc/self/mountinfo | sort -r | " +
-                "while read -r _len m; do umount \"\$m\" 2>/dev/null || umount -l \"\$m\" 2>/dev/null || true; done; " +
-                "for m in \"\$r\" \"\$r2\"; do " +
-                "n=0; while [ \"\$n\" -lt 8 ] && has_m \"\$m\"; do " +
-                "umount \"\$m\" 2>/dev/null || umount -l \"\$m\" 2>/dev/null || break; n=\$((n + 1)); " +
-                "done; done"
-        runCatching { KernelSu.exec(script, timeoutSeconds = 12, mountMaster = true) }
+                "while read -r _len m; do umount \"\$m\" 2>/dev/null || true; done; }; " +
+                "has_mounts() { " +
+                "while read -r _i _p _d _rt m _rs; do " +
+                "case \"\$m\" in \"\$r\"|\"\$r\"/*|\"\$r2\"|\"\$r2\"/*) return 0 ;; esac; " +
+                "done < /proc/self/mountinfo; return 1; }; " +
+                "unmount_pass; " +
+                "if has_mounts; then sleep 0.2; unmount_pass; fi; " +
+                "rem=0; while read -r _i _p _d _rt m _rs; do " +
+                "case \"\$m\" in \"\$r\"|\"\$r\"/*|\"\$r2\"|\"\$r2\"/*) printf 'STILL_MOUNTED:%s\\n' \"\$m\"; rem=1 ;; esac; " +
+                "done < /proc/self/mountinfo; " +
+                "[ \"\$rem\" -eq 0 ]"
+        val res = runCatching { KernelSu.exec(script, timeoutSeconds = 20, mountMaster = true) }.getOrNull()
+        if (res == null || !res.ok) {
+            Log.w("proot", "unmountAllUnder($rootCanonical) failed: ${res?.output?.takeLast(300)}")
+            return false
+        }
+        return true
     }
 
     private fun command(
