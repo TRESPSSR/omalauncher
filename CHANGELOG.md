@@ -4,6 +4,17 @@ The most important changes in each release. The Play Store notes for a release
 are in `fastlane/metadata/android/en-US/changelogs/<versionCode>.txt`.
 Dates are when the build was uploaded to Play.
 
+## 1.20.0-ext.1 (versionCode 73) – 2026-12-12
+
+- **Upstream sync (`1.20.0`, 40 commits from `SimonSchubert/omalauncher:main`):**
+  - Added opt-in 3D paper page-curl home transitions (`home.page-turn`), full-screen wrapped panels (`screens.wrap`), Korean & Polish localization (17 languages including drawer/recents `.owl` widgets and Wave 2 strings), `owl 31` (`pickImage()`/`pickImages()` photo picker state, animated GIF/WebP playback in `Image` and `Canvas`, `radius: screen` / `screenRadius`), warp-speed terminal launch splash & `terminal.splash`, 1.5 MB store/link upload cap, smoother home swiping & pre-composed app drawer, Home/drawer keyboard dismissal (#470, #485), widget step-budget & `Grid`-in-`Row` fixes (#482), and `proot 5.1.107.105` (~1.7x faster `tar`).
+- **Unified `alarm` user mode & host-bridge security:**
+  - Replaced legacy `oma` separation with unified `linux.user-mode` (`off`, `terminals`, `all`, preserving `terminal.user-mode` alias) running interactive terminals and Linux GUI/browser launches as `alarm` (`uid=961`), sharing `/var/lib/omalauncher/config` (`$APP_GID:961`, `2775`, recursive + default ACLs, host-side `Proot.migrateSharedConfig()`), minimal 3-rule Wayland SELinux policy (`.omalauncher-wl-sepolicy-v3`), and clean non-recursive `/run/user/0` socket ACLs.
+  - Added kernel `SO_PEERCRED`-verified `linux.host-bridge-policy` (`confirm`, `root-only`, `open` with `HostBridgeConfirmActivity`), `omalauncher install [--grant]` (omits `-g` by default) with `GuestFs`-confined APK paths, read-only `agent-status-replies/` permission reply isolation, `0700` `chroot-state/` lock/log directory, and a strict exact-match `pacman` allowlist rejecting `getopt_long` abbreviations and confining `-U` targets to `/home/builder/` in `oma-elevated`.
+- **Snapshot, backup & runtime hardening:**
+  - Hardened root/PRoot snapshots via rootfs `ld-linux-aarch64.so.1` Arch `tar`/`zstd`, separate `tar` exit check, `mountMaster = true` teardown + `/proc/self/mountinfo` zero-mount verification before restore, snapshot ID validation, `home/*/.cache/*` & shared-config exclusions, backup-first PRoot restore, and Android `backup_rules.xml` / `data_extraction_rules.xml` exclusions (`snapshots`, `arch.restore`, `arch.old`, `enter_chroot.sh`).
+  - Converted `oma-elevated` to a single-threaded `selectors` event loop with frame-size bounds and dynamic `wheel` GID lookup, fixed `LauncherUpdates` positional quoting & download cap, added `calloc` `NULL` check and `pthread_once` SIGBUS guard in `wlbridge.c`, added `flock` locking for `/etc/passwd` & `/etc/group` updates in `enter_chroot.sh`, and cleared `DesktopActivity.onDestroy()` callback unconditionally.
+
 ## 1.20.0 (versionCode 56) – 2026-12-12
 
 - Home's pages can turn like paper: style › home screen › page turn › curl bends the sheet over as you swipe
