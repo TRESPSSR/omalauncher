@@ -1,0 +1,23 @@
+{
+  "omalauncher-repo-checks": {
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "git -C /root/omalauncher status --porcelain -- 'app/src/main/assets/enter_chroot.sh' 'app/src/main/assets/user/oma-launch' 'app/src/main/assets/user/oma-chromium' '*.sh' 2>/dev/null | while IFS= read -r line; do p=${line#???}; p=${p#* -> }; f=\"/root/omalauncher/$p\"; [ -f \"$f\" ] || continue; case \"$p\" in *.sh|*/oma-launch) /bin/sh -n \"$f\" || exit 1; [ ! -x /system/bin/sh ] || /system/bin/sh -n \"$f\" || exit 1;; */oma-chromium) python3 -B -m py_compile \"$f\" || exit 1;; esac; done",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "if git -C /root/omalauncher status --porcelain | grep -q '^[^?!]'; then python3 /root/.gemini/config/skills/omalauncher-ksu-release/scripts/preflight.py 1>&2 || printf '{\"decision\":\"continue\",\"reason\":\"preflight.py failed — fix before finishing\"}\\n'; fi",
+        "timeout": 30
+      }
+    ]
+  }
+}
