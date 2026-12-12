@@ -4,7 +4,7 @@ Omalauncher configuration lives inside Linux at `~/.config/omalauncher/style/sty
 
 ## Extended `style.toml` Settings
 
-All upstream settings in `theme`, `background`, `font`, `home.*`, `widgets.*`, `screens.*`, `keybar.*`, `corners.scale`, `status-bar.*`, and `navigation-bar.*` work as documented in `defaults.toml`. Below are the keys added in Omalauncher Extended (`Style.kt`):
+All upstream settings in `theme`, `background`, `font`, `home.*`, `widgets.*`, `screens.*`, `keybar.*`, `corners.scale`, `status-bar.*`, `navigation-bar.*`, and `terminal.*` work as documented in `defaults.toml` — including upstream `1.20.0` additions `home.page-turn` (`"flat"` / `"curl"`), `screens.wrap` (`false`), and `terminal.splash` (`["torus", "ripples", "warp"]`). Below are the keys added in Omalauncher Extended (`Style.kt`):
 
 ### `icons.*`
 * `icons.monochrome` (`false`) — render app icons as monochrome accent silhouettes.
@@ -34,11 +34,13 @@ All upstream settings in `theme`, `background`, `font`, `home.*`, `widgets.*`, `
 * `gestures.double-tap` (`"none"`) — `"none"`, `"lock"` (Accessibility), `"sleep"` (KSU), `"quick-settings"`, `"notifications"`, `"search"`, `"screenshot"` (KSU), `"power-menu"` (KSU), `"pages"`, `"settings"`, or a panel `.owl` file name.
 * `gestures.two-finger-up` (`"none"`), `gestures.two-finger-down` (`"none"`), `gestures.pinch-in` (`"none"`), `gestures.pinch-out` (`"none"`) — same action set as `gestures.double-tap` (minus `"lock"`).
 
-### `desktop.*`, `terminal.*`, `snapshots.*`, `agents.*`
+### `desktop.*`, `linux.*`, `terminal.*`, `snapshots.*`, `agents.*`
 * `desktop.auto-start` (`false`) — automatically launch Omarchy Desktop (Sway) when an external HDMI display connects.
 * `desktop.scale` (`0.0`, `0.0..3.0`) — `0` auto-selects scale from display resolution/density, or set fractional `1.0..3.0` (`0.5..3.0` accepted internally; Settings UI presets cover `0` and `1.0..3.0`).
 * `desktop.max-tasks` (`0`, `0..20`) — under KernelSU root, `1..20` overrides Android's `persist.wm.debug.desktop_max_task_limit`; `0` keeps Android's default.
-* `terminal.user-mode` (`false`) — under KernelSU root, run interactive phone and Sway terminals as `alarm` (`uid=961`) instead of `root` (`Super+Shift+Return` / `Alt+Shift+Return` stays root).
+* `linux.user-mode` (`"off"`) — under KernelSU root, run Linux processes as unprivileged `alarm` (`uid=961`, `/home/alarm`): `"off"` (`root` terminals / `oma` GUI), `"terminals"` (`alarm` interactive terminals), or `"all"` (`alarm` for terminals, GUI apps, and browsers).
+* `linux.host-bridge-policy` (`"confirm"`) — control privileged `omalauncher` host CLI actions (`install`, `uninstall`, `forcestop`, `freeze`, `unfreeze`, `toggle`, `root diag`): `"confirm"` (auto-allows KernelSU `uid 0`, otherwise prompts on Android), `"root-only"` (KernelSU `uid 0` only), or `"open"` (no prompt).
+* `terminal.user-mode` (`false`) — legacy alias for interactive `alarm` terminals (`true` maps to `linux.user-mode = "terminals"` when `linux.user-mode` is `"off"`).
 * `snapshots.before-update` (`true`) — automatically take a Linux snapshot before `pacman` system updates.
 * `snapshots.keep` (`3`, `1..10`) — number of automatic pre-update snapshots to retain.
 * `snapshots.include-home` (`false`) — include `/root` and `/home` inside snapshots.
