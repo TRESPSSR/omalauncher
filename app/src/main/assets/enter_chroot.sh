@@ -288,7 +288,12 @@ ensure_chrome_sandbox() {
 ensure_shared_config() {
   SHARED_DIR="$ROOTFS/var/lib/omalauncher/config"
   mkdir -p "$SHARED_DIR" "$ROOTFS/root/.config" "$ROOTFS/home/alarm/.config" 2>/dev/null || true
-  chown 0:961 "$SHARED_DIR" 2>/dev/null || true
+  owner_uid=0
+  case "${APP_GID:-}" in
+    '' | *[!0-9]*) ;;
+    *) [ "$APP_GID" -gt 0 ] && owner_uid="$APP_GID" ;;
+  esac
+  chown "${owner_uid}:961" "$SHARED_DIR" 2>/dev/null || true
   chmod 2775 "$SHARED_DIR" 2>/dev/null || true
   ROOT_CFG="$ROOTFS/root/.config/omalauncher"
   if [ -d "$ROOT_CFG" ] && [ ! -L "$ROOT_CFG" ]; then
@@ -573,9 +578,8 @@ ensure_selinux_mcs() {
 }
 
 ensure_wayland_sepolicy() {
-  [ -e "$ROOTFS/dev/.omalauncher-wl-sepolicy-v2" ] && return 0
-  WL_POLICY_MIN="allow untrusted_app tmpfs file { read getattr map }; allow untrusted_app ksu fd use"
-  WL_POLICY_FALLBACK="allow untrusted_app tmpfs file { read write getattr map }; allow untrusted_app ksu fd use"
+  [ -e "$ROOTFS/dev/.omalauncher-wl-sepolicy-v3" ] && return 0
+  WL_POLICY="allow untrusted_app tmpfs file { read write getattr map }; allow untrusted_app ksu fd use; allow untrusted_app ksu fifo_file { read write getattr }"
   KSUD_BIN=""
   for c in /data/adb/ksu/bin/ksud /data/adb/ksud; do
     if [ -x "$c" ]; then
@@ -587,19 +591,16 @@ ensure_wayland_sepolicy() {
     KSUD_BIN=$(command -v ksud 2>/dev/null || true)
   fi
   if [ -n "$KSUD_BIN" ] && [ -x "$KSUD_BIN" ]; then
-    ("$KSUD_BIN" sepolicy patch "$WL_POLICY_MIN" >/dev/null 2>&1 || "$KSUD_BIN" sepolicy patch "$WL_POLICY_FALLBACK" >/dev/null 2>&1) \
-      && : >"$ROOTFS/dev/.omalauncher-wl-sepolicy-v2" 2>/dev/null || true
+    "$KSUD_BIN" sepolicy patch "$WL_POLICY" >/dev/null 2>&1 \
+      && : >"$ROOTFS/dev/.omalauncher-wl-sepolicy-v3" 2>/dev/null || true
   elif command -v magiskpolicy >/dev/null 2>&1; then
-    (
-      magiskpolicy --live \
-        "allow untrusted_app tmpfs file { read getattr map }" \
-        "allow untrusted_app ksu fd use" >/dev/null 2>&1 \
-      || magiskpolicy --live \
-        "allow untrusted_app tmpfs file { read write getattr map }" \
-        "allow untrusted_app ksu fd use" >/dev/null 2>&1
-    ) && : >"$ROOTFS/dev/.omalauncher-wl-sepolicy-v2" 2>/dev/null || true
+    magiskpolicy --live \
+      "allow untrusted_app tmpfs file { read write getattr map }" \
+      "allow untrusted_app ksu fd use" \
+      "allow untrusted_app ksu fifo_file { read write getattr }" >/dev/null 2>&1 \
+      && : >"$ROOTFS/dev/.omalauncher-wl-sepolicy-v3" 2>/dev/null || true
   else
-    : >"$ROOTFS/dev/.omalauncher-wl-sepolicy-v2" 2>/dev/null || true
+    : >"$ROOTFS/dev/.omalauncher-wl-sepolicy-v3" 2>/dev/null || true
   fi
 }
 
@@ -638,13 +639,34 @@ if [ ! -e "$ROOTFS/dev/.omalauncher-ready" ] || [ ! -e "$ROOTFS/proc/self" ]; th
   setup_mounts || exit 1
 else
   ensure_gpu_dev_nodes
+  if ! is_mounted "$ROOTFS/var/lib/omalauncher/config/widgets" && [ -n "$DATA_BINDS" ]; then
+    case "$DATA_BINDS" in
+      */root/.config/omalauncher/*)
+        ensure_shared_config
+        old_ifs=$IFS
+        IFS='
+'
+        for pair in $DATA_BINDS; do
+          [ -n "$pair" ] || continue
+          host_path=${pair%%:*}
+          guest_path=${pair#*:}
+          case "$guest_path" in
+            /root/.config/omalauncher/*)
+              bind_dir "$host_path" "$ROOTFS/var/lib/omalauncher/config/${guest_path#/root/.config/omalauncher/}" 1 || true
+              ;;
+          esac
+        done
+        IFS=$old_ifs
+        ;;
+    esac
+  fi
 fi
 
 if [ ! -e "$ROOTFS/dev/.omalauncher-ctx-ready" ]; then
   ensure_selinux_mcs
 fi
 
-if [ ! -e "$ROOTFS/dev/.omalauncher-wl-sepolicy-v2" ]; then
+if [ ! -e "$ROOTFS/dev/.omalauncher-wl-sepolicy-v3" ]; then
   ensure_wayland_sepolicy
 fi
 
@@ -663,6 +685,23 @@ fi
 if [ -z "$CHROOT_BIN" ] || [ ! -x "$CHROOT_BIN" ]; then
   log_err "chroot binary not found in PATH=$PATH"
   exit 127
+fi
+
+if [ ! -e "$ROOTFS/dev/.omalauncher-cfg-acl-v1" ] && [ -d "$ROOTFS/var/lib/omalauncher/config" ]; then
+  if [ -x "$ROOTFS/usr/bin/setfacl" ]; then
+    "$CHROOT_BIN" "$ROOTFS" /bin/sh -c '
+      appgid=$1
+      d="/var/lib/omalauncher/config"
+      [ -d "$d" ] || exit 0
+      /usr/bin/setfacl -R -m "u:961:rwX,g:961:rwX" "$d" 2>/dev/null || true
+      find "$d" -type d -exec /usr/bin/setfacl -m "d:u:961:rwX,d:g:961:rwX" {} + 2>/dev/null || true
+      if [ "${appgid:-0}" -gt 0 ] 2>/dev/null; then
+        /usr/bin/setfacl -R -m "u:${appgid}:rwX,g:${appgid}:rwX" "$d" 2>/dev/null || true
+        find "$d" -type d -exec /usr/bin/setfacl -m "d:u:${appgid}:rwX,d:g:${appgid}:rwX" {} + 2>/dev/null || true
+      fi
+    ' _ "$APP_GID" 2>/dev/null || true
+  fi
+  : >"$ROOTFS/dev/.omalauncher-cfg-acl-v1" 2>/dev/null || true
 fi
 
 ALARM_UID=961
@@ -763,6 +802,19 @@ if [ "${OMALAUNCHER_RUN_AS_ALARM:-0}" = "1" ]; then
     ln -sfn /run/user/0/pulse/native "$ALARM_RUN/pulse/native" 2>/dev/null || true
     chown -h "$ALARM_UID:$ALARM_GID" "$ALARM_RUN/pulse/native" 2>/dev/null || true
   fi
+  if [ -x "$ROOTFS/usr/bin/setfacl" ]; then
+    "$CHROOT_BIN" "$ROOTFS" /bin/sh -c '
+      auid=$1
+      for d in /run/user /run/user/0 /run/user/0/pulse; do
+        [ -e "$d" ] && /usr/bin/setfacl -m "u:${auid}:x" "$d" 2>/dev/null || true
+      done
+      [ -d /run/user/0/agent-status-replies ] && /usr/bin/setfacl -m "u:${auid}:rx" /run/user/0/agent-status-replies 2>/dev/null || true
+      for s in /run/user/0/wayland-* /run/user/0/pipewire-* /run/user/0/bus /run/user/0/sway-ipc.*.sock /run/user/0/phone.sock /run/user/0/pulse/native; do
+        case "$s" in *.lock) continue ;; esac
+        [ -S "$s" ] && /usr/bin/setfacl -m "u:${auid}:rw" "$s" 2>/dev/null || true
+      done
+    ' _ "$ALARM_UID" 2>/dev/null || true
+  fi
   if [ ! -e "$ROOTFS/dev/.omalauncher-uid-fixed-v6" ]; then
     ensure_chrome_sandbox
     chmod 700 "$ROOTFS/root" 2>/dev/null || true
@@ -772,13 +824,6 @@ if [ "${OMALAUNCHER_RUN_AS_ALARM:-0}" = "1" ]; then
     if [ -x "$ROOTFS/usr/bin/setfacl" ]; then
       "$CHROOT_BIN" "$ROOTFS" /bin/sh -c '
         auid=$1; agid=$2; appgid=$3
-        for d in /run/user /run/user/0 /run/user/0/pulse; do
-          [ -e "$d" ] && /usr/bin/setfacl -m "u:${auid}:x" "$d" 2>/dev/null || true
-        done
-        for s in /run/user/0/wayland-* /run/user/0/pipewire-* /run/user/0/bus /run/user/0/sway-ipc.*.sock /run/user/0/phone.sock /run/user/0/pulse/native; do
-          case "$s" in *.lock) continue ;; esac
-          [ -S "$s" ] && /usr/bin/setfacl -m "u:${auid}:rw" "$s" 2>/dev/null || true
-        done
         d="/var/lib/omalauncher/config"
         if [ -d "$d" ]; then
           /usr/bin/setfacl -R -m "u:${auid}:rwX,g:${agid}:rwX" "$d" 2>/dev/null || true

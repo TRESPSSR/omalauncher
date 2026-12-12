@@ -71,6 +71,7 @@ if command -v setfacl >/dev/null 2>&1; then
   for d in /run/user /run/user/0 /run/user/0/pulse; do
     [ -e "$d" ] && setfacl -m "u:${alarm_uid}:x" "$d" 2>/dev/null || true
   done
+  [ -d /run/user/0/agent-status-replies ] && setfacl -m "u:${alarm_uid}:rx" /run/user/0/agent-status-replies 2>/dev/null || true
   if [ -S "$wl_sock" ]; then
     setfacl -m "u:${alarm_uid}:rw" "$wl_sock" 2>/dev/null || true
   fi

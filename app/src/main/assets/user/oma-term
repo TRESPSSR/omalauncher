@@ -154,7 +154,13 @@ EOF
   chown -R "$ALARM_UID:$ALARM_GID" "$ALARM_HOME"
   chmod 700 /root 2>/dev/null || true
   mkdir -p /var/lib/omalauncher/config /root/.config "$ALARM_HOME/.config"
-  chown 0:"$ALARM_GID" /var/lib/omalauncher/config 2>/dev/null || true
+  app_uid=$(stat -c '%u' /run/user/0 2>/dev/null || echo 0)
+  owner_uid=0
+  case "$app_uid" in
+    '' | *[!0-9]*) ;;
+    *) [ "$app_uid" -gt 0 ] && owner_uid="$app_uid" ;;
+  esac
+  chown "${owner_uid}:${ALARM_GID}" /var/lib/omalauncher/config 2>/dev/null || true
   chmod 2775 /var/lib/omalauncher/config 2>/dev/null || true
   if [ -d /root/.config/omalauncher ] && [ ! -L /root/.config/omalauncher ]; then
     for item in /root/.config/omalauncher/* /root/.config/omalauncher/.[!.]*; do
@@ -197,7 +203,19 @@ grant_user_acls() {
   if [ -d /var/lib/omalauncher/config ]; then
     setfacl -R -m "u:${ALARM_UID}:rwX,g:${ALARM_GID}:rwX" /var/lib/omalauncher/config 2>/dev/null || true
     find /var/lib/omalauncher/config -type d -exec setfacl -m "d:u:${ALARM_UID}:rwX,d:g:${ALARM_GID}:rwX" {} + 2>/dev/null || true
+    app_uid=$(stat -c '%u' /run/user/0 2>/dev/null || echo 0)
+    case "$app_uid" in
+      '' | *[!0-9]*) ;;
+      *)
+        if [ "$app_uid" -gt 0 ]; then
+          setfacl -R -m "u:${app_uid}:rwX,g:${app_uid}:rwX" /var/lib/omalauncher/config 2>/dev/null || true
+          find /var/lib/omalauncher/config -type d -exec setfacl -m "d:u:${app_uid}:rwX,d:g:${app_uid}:rwX" {} + 2>/dev/null || true
+        fi
+        ;;
+    esac
   fi
+
+  [ -d /run/user/0/agent-status-replies ] && setfacl -m "u:${ALARM_UID}:rx" /run/user/0/agent-status-replies 2>/dev/null || true
 
   if [ -d /run/user/0/pulse ]; then
     setfacl -m "u:${ALARM_UID}:x" /run/user/0/pulse 2>/dev/null || true

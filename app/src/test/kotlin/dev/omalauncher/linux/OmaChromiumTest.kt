@@ -307,6 +307,57 @@ class TestOmaChromium(unittest.TestCase):
         self.assertEqual(argv.count("--no-sandbox"), 1)
         self.assertEqual(argv.count("--disable-dev-shm-usage"), 1)
 
+    def test_23_prepare_alarm_runtime_acls_and_lchown(self):
+        src_dir = os.path.join(self.root, "run", "user", "0")
+        dst_dir = os.path.join(self.root, "run", "user", "961")
+        pulse_dir = os.path.join(src_dir, "pulse")
+        replies_dir = os.path.join(src_dir, "agent-status-replies")
+        os.makedirs(pulse_dir, exist_ok=True)
+        os.makedirs(replies_dir, exist_ok=True)
+
+        created_socks = []
+        import socket as pysock
+        for rel in ("wayland-0", "phone.sock", os.path.join("pulse", "native")):
+            p = os.path.join(src_dir, rel)
+            s = pysock.socket(pysock.AF_UNIX, pysock.SOCK_STREAM)
+            s.bind(p)
+            created_socks.append(s)
+
+        facl_calls = []
+        chown_calls = []
+        lchown_calls = []
+        orig_run = MOD.subprocess.run
+        orig_chown = MOD.os.chown
+        orig_lchown = MOD.os.lchown
+        orig_which = MOD.shutil.which
+        orig_stat = MOD.os.stat
+        try:
+            MOD.shutil.which = lambda name: "/usr/bin/setfacl" if name == "setfacl" else orig_which(name)
+            MOD.subprocess.run = lambda cmd, **kw: facl_calls.append(list(cmd)) or orig_run(["true"])
+            MOD.os.chown = lambda p, u, g: chown_calls.append((p, u, g))
+            MOD.os.lchown = lambda p, u, g: lchown_calls.append((p, u, g))
+            MOD.os.stat = lambda p, *a, **kw: type("S", (), {"st_mode": orig_stat(p).st_mode, "st_uid": 10611})()
+
+            out = MOD.prepare_alarm_runtime(961, 962, src_dir=src_dir, dst_dir=dst_dir)
+            self.assertEqual(out, dst_dir)
+            self.assertIn(["setfacl", "-m", "u:961:x", src_dir], facl_calls)
+            self.assertIn(["setfacl", "-m", "u:961:x", pulse_dir], facl_calls)
+            self.assertIn(["setfacl", "-m", "u:961:rx", replies_dir], facl_calls)
+            self.assertIn(["setfacl", "-m", "u:961:rw", os.path.join(src_dir, "wayland-0")], facl_calls)
+            self.assertIn(["setfacl", "-m", "u:961:rw", os.path.join(src_dir, "phone.sock")], facl_calls)
+            self.assertIn(["setfacl", "-m", "u:961:rw", os.path.join(pulse_dir, "native")], facl_calls)
+            self.assertTrue(os.path.islink(os.path.join(dst_dir, "phone.sock")))
+            self.assertIn((os.path.join(dst_dir, "phone.sock"), 961, 962), lchown_calls)
+            self.assertIn((dst_dir, 961, 962), chown_calls)
+        finally:
+            MOD.subprocess.run = orig_run
+            MOD.os.chown = orig_chown
+            MOD.os.lchown = orig_lchown
+            MOD.shutil.which = orig_which
+            MOD.os.stat = orig_stat
+            for s in created_socks:
+                s.close()
+
 
 suite = unittest.defaultTestLoader.loadTestsFromTestCase(TestOmaChromium)
 res = unittest.TextTestRunner(verbosity=2).run(suite)

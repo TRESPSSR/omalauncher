@@ -100,59 +100,75 @@ def is_socket(path):
         return False
 
 
-def symlink_socket(src, dst, uid):
+def symlink_socket(src, dst, uid, gid=None):
     if not is_socket(src):
         return
     try:
         if os.path.lexists(dst):
             os.unlink(dst)
         os.symlink(src, dst)
-        os.lchown(dst, uid, uid)
+        os.lchown(dst, uid, uid if gid is None else gid)
     except OSError:
         pass
 
 
-def prepare_alarm_runtime(alarm_uid, alarm_gid):
-    src_dir = "/run/user/0"
-    dst_dir = f"/run/user/{alarm_uid}"
+def run_setfacl(mode, path):
+    try:
+        subprocess.run(["setfacl", "-m", mode, path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
+def prepare_alarm_runtime(alarm_uid, alarm_gid, src_dir="/run/user/0", dst_dir=None):
+    dst_dir = dst_dir or f"/run/user/{alarm_uid}"
     os.makedirs(dst_dir, mode=0o700, exist_ok=True)
     os.chown(dst_dir, alarm_uid, alarm_gid)
     os.chmod(dst_dir, 0o700)
     subprocess.run(["setfacl", "-b", dst_dir], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    has_setfacl = shutil.which("setfacl") is not None
+    if has_setfacl:
+        for d in (os.path.dirname(src_dir), src_dir, os.path.join(src_dir, "pulse")):
+            if os.path.exists(d):
+                run_setfacl(f"u:{alarm_uid}:x", d)
+        replies_dir = os.path.join(src_dir, "agent-status-replies")
+        if os.path.isdir(replies_dir):
+            run_setfacl(f"u:{alarm_uid}:rx", replies_dir)
 
     wl_sock = os.path.join(
         os.environ.get("XDG_RUNTIME_DIR") or src_dir,
         os.environ.get("WAYLAND_DISPLAY") or "wayland-0",
     )
     if is_socket(wl_sock):
-        try:
-            if os.stat(wl_sock).st_uid == 0:
-                res = subprocess.run(
-                    ["setfacl", "-m", f"u:{alarm_uid}:rw", wl_sock],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-                if res.returncode != 0:
+        if has_setfacl:
+            run_setfacl(f"u:{alarm_uid}:rw", wl_sock)
+        else:
+            try:
+                if os.stat(wl_sock).st_uid == 0:
                     os.chmod(wl_sock, 0o666)
-        except OSError:
-            pass
+            except OSError:
+                pass
 
     for pattern in ("wayland-*", "pipewire-*", "bus", "sway-ipc.*.sock", "phone.sock"):
         for sock_path in glob.glob(os.path.join(src_dir, pattern)):
-            if sock_path.endswith(".lock"):
+            if sock_path.endswith(".lock") or not is_socket(sock_path):
                 continue
-            symlink_socket(sock_path, os.path.join(dst_dir, os.path.basename(sock_path)), alarm_uid)
+            if has_setfacl:
+                run_setfacl(f"u:{alarm_uid}:rw", sock_path)
+            symlink_socket(sock_path, os.path.join(dst_dir, os.path.basename(sock_path)), alarm_uid, alarm_gid)
 
     if is_socket(wl_sock) and not wl_sock.startswith(src_dir + "/"):
-        symlink_socket(wl_sock, os.path.join(dst_dir, os.path.basename(wl_sock)), alarm_uid)
+        symlink_socket(wl_sock, os.path.join(dst_dir, os.path.basename(wl_sock)), alarm_uid, alarm_gid)
 
     pulse_sock = os.path.join(src_dir, "pulse", "native")
     if is_socket(pulse_sock):
+        if has_setfacl:
+            run_setfacl(f"u:{alarm_uid}:rw", pulse_sock)
         pulse_dir = os.path.join(dst_dir, "pulse")
         os.makedirs(pulse_dir, mode=0o700, exist_ok=True)
         os.chown(pulse_dir, alarm_uid, alarm_gid)
         os.chmod(pulse_dir, 0o700)
-        symlink_socket(pulse_sock, os.path.join(pulse_dir, "native"), alarm_uid)
+        symlink_socket(pulse_sock, os.path.join(pulse_dir, "native"), alarm_uid, alarm_gid)
 
     return dst_dir
 

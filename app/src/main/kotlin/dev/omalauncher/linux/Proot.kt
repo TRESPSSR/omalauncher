@@ -12,6 +12,9 @@ import dev.omalauncher.storage.PhoneStorage
 import dev.omalauncher.upgrade.Managed
 import dev.omalauncher.upgrade.Policy
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Paths
 import kotlin.concurrent.thread
 
 class Proot(
@@ -164,6 +167,7 @@ class Proot(
         }
         // proot skips a bind whose host directory is missing, and the guest would then write into the rootfs.
         // The empty mount points make the bound directories show up in listings of their parents.
+        if (rootfs.isDirectory) migrateSharedConfig(rootfs)
         for ((guest, host) in dataBinds + sharedConfigBinds) {
             host.mkdirs()
             if (rootfs.isDirectory) File(rootfs, guest.removePrefix("/")).mkdirs()
@@ -483,8 +487,70 @@ class Proot(
 
         const val SHARED_CONFIG = "/var/lib/omalauncher/config"
 
+        private val SHARED_SUBDIRS = setOf("widgets", "style", "home")
+
         private const val FAST_LANE = "/usr/local/lib/libfastpath.so"
 
         private const val GUEST_CJK_FONT = "/usr/share/fonts/android/NotoSansCJK-Regular.ttc"
+
+        internal fun migrateSharedConfig(rootfs: File) {
+            val shared = File(rootfs, SHARED_CONFIG.removePrefix("/")).apply { mkdirs() }
+            for (sub in SHARED_SUBDIRS) File(shared, sub).mkdirs()
+            val rootCfg = File(rootfs, "root/.config/omalauncher")
+            rootCfg.parentFile?.mkdirs()
+            val rootPath = rootCfg.toPath()
+            if (!Files.exists(rootPath, LinkOption.NOFOLLOW_LINKS)) {
+                runCatching { Files.createSymbolicLink(rootPath, Paths.get("../../var/lib/omalauncher/config")) }
+            } else if (!Files.isSymbolicLink(rootPath) && rootCfg.isDirectory) {
+                for (child in rootCfg.listFiles().orEmpty()) {
+                    if (child.name in SHARED_SUBDIRS) {
+                        child.delete()
+                    } else {
+                        moveMissingEntry(child, File(shared, child.name))
+                    }
+                }
+                if (rootCfg.listFiles()?.isEmpty() == true && rootCfg.delete()) {
+                    runCatching { Files.createSymbolicLink(rootPath, Paths.get("../../var/lib/omalauncher/config")) }
+                }
+            }
+            val alarmHome = File(rootfs, "home/alarm")
+            if (alarmHome.isDirectory) {
+                val alarmCfg = File(alarmHome, ".config/omalauncher")
+                alarmCfg.parentFile?.mkdirs()
+                val alarmPath = alarmCfg.toPath()
+                if (!Files.exists(alarmPath, LinkOption.NOFOLLOW_LINKS)) {
+                    runCatching { Files.createSymbolicLink(alarmPath, Paths.get("../../../var/lib/omalauncher/config")) }
+                }
+            }
+        }
+
+        private fun moveMissingEntry(
+            src: File,
+            dst: File,
+        ) {
+            val srcPath = src.toPath()
+            val dstPath = dst.toPath()
+            when {
+                Files.isSymbolicLink(srcPath) -> {
+                    if (!Files.exists(dstPath, LinkOption.NOFOLLOW_LINKS)) {
+                        runCatching { Files.createSymbolicLink(dstPath, Files.readSymbolicLink(srcPath)) }
+                    }
+                    if (Files.exists(dstPath, LinkOption.NOFOLLOW_LINKS)) src.delete()
+                }
+                src.isDirectory -> {
+                    dst.mkdirs()
+                    for (grand in src.listFiles().orEmpty()) {
+                        moveMissingEntry(grand, File(dst, grand.name))
+                    }
+                    src.delete()
+                }
+                src.isFile -> {
+                    if (!Files.exists(dstPath, LinkOption.NOFOLLOW_LINKS)) {
+                        runCatching { Files.copy(srcPath, dstPath) }
+                    }
+                    if (Files.exists(dstPath, LinkOption.NOFOLLOW_LINKS)) src.delete()
+                }
+            }
+        }
     }
 }

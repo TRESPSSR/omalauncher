@@ -104,6 +104,7 @@ class PhoneBridge(
         }
         if (observer != null) return
         inbox.mkdirs()
+        runCatching { Os.chmod(inbox.path, "700".toInt(8)) }
         inbox.listFiles()?.forEach { it.delete() }
         observer =
             object : FileObserver(inbox, CLOSE_WRITE or MOVED_TO) {

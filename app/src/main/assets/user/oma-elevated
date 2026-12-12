@@ -29,26 +29,53 @@ MAX_PTY_WRITE_BUF_BYTES = 2 * 1024 * 1024
 MAX_SCM_FDS = 8
 HEADER_TIMEOUT_SEC = 10.0
 ALLOWED_SIGNALS = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT}
-FORBIDDEN_PACMAN_LONG = {
-    "--config",
-    "--hookdir",
-    "--root",
-    "--sysroot",
-    "--dbpath",
-    "--cachedir",
-    "--gpgdir",
-    "--logfile",
-    "--arch",
+ALLOWED_PACMAN_SHORT = set("SURDQTyusncdwvqikglpetm")
+ALLOWED_PACMAN_LONG_FLAGS = {
+    "--sync",
+    "--upgrade",
+    "--remove",
+    "--database",
+    "--query",
+    "--deptest",
+    "--noconfirm",
+    "--confirm",
+    "--needed",
+    "--asdeps",
+    "--asexplicit",
+    "--noprogressbar",
+    "--nodeps",
+    "--refresh",
+    "--sysupgrade",
+    "--downloadonly",
+    "--clean",
+    "--nosave",
+    "--recursive",
+    "--cascade",
+    "--unneeded",
+    "--dbonly",
+    "--noscriptlet",
+    "--verbose",
+    "--quiet",
+    "--disable-download-timeout",
+    "--check",
+    "--print",
+    "--info",
+    "--groups",
+    "--list",
+    "--explicit",
+    "--unrequired",
+    "--foreign",
 }
-FORBIDDEN_PACMAN_SHORT = {"r", "b"}
-PACMAN_VALUE_LONG = {
+ALLOWED_PACMAN_LONG_VALUES = {
+    "--color",
     "--overwrite",
+    "--assume-installed",
     "--ignore",
     "--ignoregroup",
-    "--assume-installed",
-    "--color",
     "--print-format",
+    "--ask",
 }
+ALLOWED_COLOR_VALUES = {"always", "never", "auto"}
 BUILDER_HOME_PREFIX = "/home/builder/"
 STRIP_ENV_KEYS = {
     "LD_PRELOAD",
@@ -213,14 +240,27 @@ def wait_pid(pid):
     return os.waitstatus_to_exitcode(status)
 
 
+def validate_pacman_long_value(flag, value):
+    if value == "":
+        return f"pacman: option '{flag}' requires a non-empty value"
+    if flag == "--color" and value not in ALLOWED_COLOR_VALUES:
+        return f"pacman: invalid --color value '{value}'"
+    if flag == "--ask" and not value.isdigit():
+        return f"pacman: invalid --ask value '{value}'"
+    return None
+
+
 def validate_builder_pacman_args(args, cwd):
     is_upgrade = False
     after_dash = False
-    expect_value = False
+    expect_value_for = None
     targets = []
     for arg in args:
-        if expect_value:
-            expect_value = False
+        if expect_value_for is not None:
+            err = validate_pacman_long_value(expect_value_for, arg)
+            if err:
+                return err
+            expect_value_for = None
             continue
         if after_dash:
             targets.append(arg)
@@ -229,22 +269,33 @@ def validate_builder_pacman_args(args, cwd):
             after_dash = True
             continue
         if arg.startswith("--"):
-            flag = arg.split("=", 1)[0]
-            if flag in FORBIDDEN_PACMAN_LONG:
-                return f"pacman: option '{flag}' is not permitted for builder"
-            if flag == "--upgrade":
-                is_upgrade = True
-            elif flag in PACMAN_VALUE_LONG and "=" not in arg:
-                expect_value = True
-            continue
+            flag, sep, eq_val = arg.partition("=")
+            if sep:
+                if flag not in ALLOWED_PACMAN_LONG_VALUES:
+                    return f"pacman: option '{flag}' is not permitted for builder"
+                err = validate_pacman_long_value(flag, eq_val)
+                if err:
+                    return err
+                continue
+            if flag in ALLOWED_PACMAN_LONG_FLAGS:
+                if flag == "--upgrade":
+                    is_upgrade = True
+                continue
+            if flag in ALLOWED_PACMAN_LONG_VALUES:
+                expect_value_for = flag
+                continue
+            return f"pacman: option '{flag}' is not permitted for builder"
         if arg.startswith("-") and len(arg) > 1:
             for ch in arg[1:]:
-                if ch in FORBIDDEN_PACMAN_SHORT:
+                if ch not in ALLOWED_PACMAN_SHORT:
                     return f"pacman: option '-{ch}' is not permitted for builder"
                 if ch == "U":
                     is_upgrade = True
             continue
         targets.append(arg)
+
+    if expect_value_for is not None:
+        return f"pacman: option '{expect_value_for}' requires a value"
 
     if is_upgrade:
         if not targets:
@@ -424,13 +475,17 @@ class ClientSession:
     def _abort_conn(self, sel):
         self.conn_open = False
         self.in_buf.clear()
+        self.conn_write_buf.clear()
         self.pty_write_buf.clear()
         self._unregister_fd(sel, self.conn)
+        try:
+            self.conn.close()
+        except OSError:
+            pass
         if self.proc is not None:
             self._signal_child(signal.SIGHUP)
-        if self.proc is None or not self.master_open:
-            if self.proc is None:
-                self.close(sel)
+        else:
+            self.close(sel)
 
     def _signal_child(self, sig):
         if self.proc is None:
