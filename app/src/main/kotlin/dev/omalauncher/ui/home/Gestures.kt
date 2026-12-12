@@ -201,7 +201,14 @@ internal fun Runtime.gestureLabel(choice: String) =
         choice == Gestures.POWER_MENU -> gestures.context.getString(R.string.gestures_power_menu)
         choice == Gestures.PAGES -> gestures.context.getString(R.string.gestures_pages)
         choice == Gestures.SETTINGS -> gestures.context.getString(R.string.gestures_settings)
-        else -> widgets.panels().firstOrNull { it.file.name == choice }?.name ?: choice.removeSuffix(".owl")
+        else -> widgets.panels().firstOrNull { it.file.name == choice }?.let(::panelName) ?: choice.removeSuffix(".owl")
+    }
+
+internal fun Runtime.panelName(spec: WidgetSpec) =
+    if (spec.file.name == WidgetEngine.DRAWER && spec.name == widgets.specs.firstOrNull { it.file.name == WidgetEngine.STOCK_DRAWER }?.name) {
+        gestures.context.getString(R.string.gestures_app_drawer)
+    } else {
+        spec.name
     }
 
 internal fun Runtime.doubleTapAction(
@@ -470,7 +477,7 @@ fun GesturesScreen(
     onShare: (WidgetSpec) -> Unit,
 ) {
     val gestures = runtime.gestures
-    val panels = runtime.widgets.panels().map { it.file.name to if (it.program == null) stringResource(R.string.gestures_has_errors, it.name) else it.name }
+    val panels = runtime.widgets.panels().map { it.file.name to runtime.panelName(it).let { name -> if (it.program == null) stringResource(R.string.gestures_has_errors, name) else name } }
     val nothing = Gestures.NONE to stringResource(R.string.gestures_nothing)
     val lock = if (gestures.canLock) listOf(Gestures.LOCK to stringResource(R.string.gestures_lock)) else emptyList()
     val systemShades =

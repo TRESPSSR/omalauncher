@@ -59,6 +59,8 @@ class LauncherState {
 
     var barShift by mutableStateOf<() -> Float>({ 0f })
 
+    var homeMoving by mutableStateOf<() -> Boolean>({ false })
+
     var statusBarAway by mutableStateOf(false)
 
     val fullScreen: Boolean

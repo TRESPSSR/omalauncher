@@ -164,6 +164,12 @@ interface Services {
 
     fun clipboardText(): String = ""
 
+    fun pickImages(
+        many: Boolean,
+        into: PickedImages,
+        done: (List<String>) -> Unit,
+    ) = done(emptyList())
+
     fun act(
         name: String,
         args: List<Value>,
@@ -198,6 +204,7 @@ class WidgetInstance(
     /** Snapshot state. */
     private val foreground: () -> Boolean = { false },
     private val onRetract: (String) -> Unit = {},
+    pickedDir: File? = null,
 ) : Host {
     override val budget = Budget()
     val root = Env.root(this)
@@ -210,7 +217,8 @@ class WidgetInstance(
     private var handling = 0
     private var inFrame = false
     private val cells = arrayOfNulls<State<Value>>(program.globals.size)
-    private val images = WidgetImages(program, services, ::report, ::retract)
+    private val picked = pickedDir?.let(::PickedImages)
+    private val images = WidgetImages(program, services, ::report, ::retract) { src -> picked?.file(src) }
     private val fonts = WidgetFonts(program, services, ::report)
 
     private var scope: CoroutineScope? = null
@@ -431,6 +439,14 @@ class WidgetInstance(
         screenRight.doubleValue = right
     }
 
+    private val screenRadius = mutableDoubleStateOf(0.0)
+
+    val screenRadiusDp: Double get() = screenRadius.doubleValue
+
+    fun setScreenRadius(dp: Double) {
+        screenRadius.doubleValue = dp
+    }
+
     var query by mutableStateOf<() -> String>({ "" })
 
     override fun tile(name: String): Value {
@@ -448,6 +464,7 @@ class WidgetInstance(
                 "screenTop" -> screenTop.doubleValue
                 "screenLeft" -> screenLeft.doubleValue
                 "screenRight" -> screenRight.doubleValue
+                "screenRadius" -> screenRadius.doubleValue
                 "cols" -> tileSize.value[0]
                 "rows" -> tileSize.value[1]
                 "tileWidth" -> tileSize.value[2]
@@ -495,6 +512,18 @@ class WidgetInstance(
     override fun pasteInto(slot: Int) {
         if (inTrigger) return report("paste() works in a handler of a touch like onTap, not in a trigger")
         write(slot, Str(services.clipboardText()))
+    }
+
+    override fun pickImagesInto(
+        slot: Int,
+        many: Boolean,
+    ) {
+        if (inTrigger) return report("pickImage() works in onTap, not in a trigger")
+        val into = picked ?: return
+        services.pickImages(many, into) { srcs ->
+            if (srcs.isEmpty()) return@pickImages
+            write(slot, if (many) Lst(srcs.map(::Str)) else Str(srcs.first()))
+        }
     }
 
     private val posts = java.util.concurrent.ConcurrentHashMap<Int, Int>()
@@ -727,6 +756,10 @@ class WidgetInstance(
         this.scope = scope
         images.scope = scope
         fonts.scope = scope
+        picked?.let { store ->
+            val kept = PickedImages.mentioned(persisted.map { read(it) })
+            jobs += scope.launch(Dispatchers.IO) { store.sweep(kept) }
+        }
         jobs +=
             scope.launch {
                 var shown = foreground()

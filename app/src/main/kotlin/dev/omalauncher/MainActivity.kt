@@ -16,6 +16,7 @@ import android.view.KeyboardShortcutGroup
 import android.view.KeyboardShortcutInfo
 import android.view.Menu
 import android.view.MotionEvent
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.core.content.edit
@@ -193,7 +194,15 @@ class MainActivity : ComponentActivity() {
         val nothingOpen =
             state.drawer.value == 0f && state.pulled == null && !state.homeMenuOpen && state.shared == null &&
                 state.sharing == null && runtime.widgets.openScreen == null && state.editing == null
-        if (!away && nothingOpen && intent.hasCategory(Intent.CATEGORY_HOME)) state.onHomeAgain()
+        val homePressed = !away && intent.hasCategory(Intent.CATEGORY_HOME)
+        if (homePressed && nothingOpen) state.onHomeAgain()
+        if (homePressed) {
+            runtime.terminals.deactivate()
+            currentFocus?.let {
+                getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(it.windowToken, 0)
+                it.clearFocus()
+            }
+        }
         state.close()
         if (!away) state.closePull()
         state.closeScreens()

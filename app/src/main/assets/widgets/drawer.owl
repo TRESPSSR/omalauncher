@@ -161,6 +161,26 @@ panel "app drawer" {
       open: "باز کردن"; search: "جستجو"; ask: "پرسیدن"; askInstallLinux: "از عامل بپرسید · نصب linux"; askInstallAgent: "از عامل بپرسید · نصب یک عامل"
       askAgent: (bin, text) => "از ${bin} بپرسید: ${text}"
     }
+    ko {
+      personal: "개인"; work: "업무"; apps: "앱"; linux: "linux"; shortcuts: "바로가기"; android: "android"
+      workApps: "업무용 앱"; workPaused: "업무용 앱 일시중지됨"; linuxApps: "linux 앱"; appStore: "앱 스토어"
+      pin: "홈 화면에 추가"; pinRecent: "최근 앱에 고정"; unpinRecent: "최근 앱에서 고정 해제"; hideRecent: "최근 앱에서 숨기기"; unhideRecent: "최근 앱에 표시"; info: "앱 정보"; uninstall: "제거"; remove: "삭제"; edit: "수정"; voice: "음성으로 수정"; share: "공유"
+      forcestop: "강제 종료"; freeze: "동결"
+      settings: "설정"; turnOn: "사용"; pause: "일시중지"; installing: "설치 중…"; installLinux: "linux 설치"; startLinux: "linux 시작"
+      windows: "열린 창"; copy: "복사"; openUrl: "url 열기"; contacts: "연락처"; calendar: "캘린더"; call: "전화"; installPkg: "설치"; findFiles: "파일 찾기"
+      open: "열기"; search: "검색"; ask: "묻기"; askInstallLinux: "에이전트에게 묻기 · linux 설치"; askInstallAgent: "에이전트에게 묻기 · 에이전트 설치"
+      askAgent: (bin, text) => "${bin}에게 묻기: ${text}"
+    }
+    pl {
+      personal: "osobiste"; work: "służbowe"; apps: "aplikacje"; linux: "linux"; shortcuts: "skróty"; android: "android"
+      workApps: "aplikacje służbowe"; workPaused: "aplikacje służbowe wstrzymane"; linuxApps: "aplikacje linux"; appStore: "sklep z aplikacjami"
+      pin: "dodaj do ekranu głównego"; pinRecent: "przypnij do ostatnich"; unpinRecent: "odepnij z ostatnich"; hideRecent: "ukryj z ostatnich"; unhideRecent: "pokaż w ostatnich"; info: "informacje o aplikacji"; uninstall: "odinstaluj"; remove: "usuń"; edit: "edytuj"; voice: "edytuj głosem"; share: "udostępnij"
+      forcestop: "wymuś zatrzymanie"; freeze: "zamroź"
+      settings: "ustawienia"; turnOn: "włącz"; pause: "wstrzymaj"; installing: "instalowanie…"; installLinux: "zainstaluj linux"; startLinux: "uruchom linux"
+      windows: "otwarte okna"; copy: "kopiuj"; openUrl: "otwórz url"; contacts: "kontakty"; calendar: "kalendarz"; call: "zadzwoń"; installPkg: "zainstaluj"; findFiles: "znajdź pliki"
+      open: "otwórz"; search: "szukaj"; ask: "zapytaj"; askInstallLinux: "zapytaj agenta · zainstaluj linux"; askInstallAgent: "zapytaj agenta · zainstaluj go"
+      askAgent: (bin, text) => "zapytaj ${bin}: ${text}"
+    }
   }
   source d = android.drawer
   source ag = android.agents

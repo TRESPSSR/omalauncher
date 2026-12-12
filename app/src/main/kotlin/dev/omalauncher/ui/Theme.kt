@@ -157,6 +157,8 @@ object LauncherStyle {
 
     val parallax get() = style[Style.PARALLAX]
 
+    val pageTurn get() = style[Style.PAGE_TURN]
+
     val homePage get() = style[Style.HOME_PAGE]
 
     val forceSinglePage get() = style[Style.FORCE_SINGLE_PAGE]
@@ -173,6 +175,8 @@ object LauncherStyle {
     val borderWidth: Dp get() = style[Style.TILE_BORDER_WIDTH].toFloat().dp
 
     val panelBorderWidth: Dp get() = style[Style.SCREEN_BORDER_WIDTH].toFloat().dp
+
+    val panelsWrapScreen: Boolean get() = style[Style.SCREEN_WRAP]
 
     val focusWidth: Dp get() = maxOf(borderWidth, 2.dp)
 
